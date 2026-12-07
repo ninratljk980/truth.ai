@@ -76,7 +76,7 @@ def handle_image_message(event):
     print("Image message received")
     print(event.message)
     with ApiClient(configuration) as api_client:
-        api_instance = MessagingApiBlob(api_client)
+        api_instance = MessagingApi(api_client)
         api_instanceBlob = MessagingApiBlob(api_client)
         msg_content = api_instanceBlob.get_message_content(event.message.id)
         
