@@ -1,6 +1,7 @@
 import os
 import io
 import base64
+from ai_module import factcheck_image
 from PIL import Image
 from cloudinary import config as cloudinary_config
 from cloudinary.uploader import upload
@@ -22,6 +23,8 @@ from linebot.v3.messaging import (
     ShowLoadingAnimationRequest,
     TextMessage,
     ImageMessage,
+    FlexMessage,
+    FlexContainer
 )
 from linebot.v3.webhooks import (
     MessageEvent,
@@ -42,6 +45,25 @@ cloudinary_config(
     api_secret=os.getenv("CLOUDINARY_API_SECRET"),
     secure=True
 )
+
+def generate_flex_message(text):
+    return FlexMessage(
+        alt_text="Flex Message",
+        contents=FlexContainer.from_json({
+            "type": "bubble",
+            "body": {
+                "type": "box",
+                "layout": "vertical",
+                "contents": [
+                    {
+                        "type": "text",
+                        "text": text,
+                        "wrap": True
+                    }
+                ]
+            }
+        })
+    )
 
 @app.route("/callback", methods=['POST'])
 def callback():
@@ -67,14 +89,12 @@ def handle_message(event):
         line_bot_api.reply_message_with_http_info(
             ReplyMessageRequest(
                 reply_token=event.reply_token,
-                messages=[TextMessage(text=event.message.text)]
+                messages=[ generate_flex_message(event.message.text) ]
             )
         )
 
 @handler.add(MessageEvent, message=ImageMessageContent)
 def handle_image_message(event):
-    print("Image message received")
-    print(event.message)
     with ApiClient(configuration) as api_client:
         api_instance = MessagingApi(api_client)
         api_instance.show_loading_animation(ShowLoadingAnimationRequest(chat_id=event.source.user_id))
@@ -89,14 +109,21 @@ def handle_image_message(event):
 
         image_url = upload(image, public_id=f"{event.message.id}")["secure_url"]
         optimize_url, _ = cloudinary_url(f"{event.message.id}", fetch_format="auto", quality="auto")
+        
+        factcheck_result = factcheck_image(f"{event.message.id}.jpg")
+        
+        os.remove(f"{event.message.id}.jpg")
+
+        print(factcheck_result)
 
         line_bot_api = MessagingApi(api_client)
         line_bot_api.reply_message_with_http_info(
             ReplyMessageRequest(
                 reply_token=event.reply_token,
-                messages=[ImageMessage(original_content_url=image_url, preview_image_url=optimize_url )]
+                messages=[ generate_flex_message(factcheck_result) ]
+                    #ImageMessage(original_content_url=image_url, preview_image_url=optimize_url )]
             )
-       )
+        )
 
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=25990)
