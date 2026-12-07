@@ -79,13 +79,15 @@ def handle_message(event):
         api_instance = MessagingApiBlob(api_client)
         msg_content = api_instance.get_message_content(event.message.id)
         
+        print("Message content received")
+        
         image = Image.open(io.BytesIO(msg_content))
+        print(f"Image created")
         image.save(f"{event.message.id}.jpg")
+        print(f"Image saved as {event.message.id}.jpg")
         image_url = upload(image, public_id=f"{event.message.id}")["secure_url"]
         optimize_url = cloudinary_url(f"{event.message.id}", fetch_format="auto", quality="auto")
 
-        print("Message content received")
-        print(f"Image saved as {event.message.id}.jpg")
         print(f"Image uploaded to Cloudinary: {image_url}")
         print(base64.b64encode(msg_content).decode("utf-8"))
         line_bot_api = MessagingApi(api_client)
