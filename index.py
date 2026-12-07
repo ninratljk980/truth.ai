@@ -26,7 +26,6 @@ from linebot.v3.webhooks import (
     MessageEvent,
     TextMessageContent,
     ImageMessageContent,
-    ContentProvider,
 )
 
 load_dotenv()
@@ -92,18 +91,15 @@ def handle_message(event):
         optimize_url = cloudinary_url(f"{event.message.id}", fetch_format="auto", quality="auto")
 
         print(f"Image uploaded to Cloudinary: {image_url}")
-        print(base64.b64encode(msg_content).decode("utf-8"))
+        #print(base64.b64encode(msg_content).decode("utf-8"))
         line_bot_api = MessagingApi(api_client)
         line_bot_api.reply_message_with_http_info(
             ReplyMessageRequest(
                 reply_token=event.reply_token,
                 messages=[
                     ImageMessage(
-                        content_provider=ContentProvider(
-                            type="external", 
-                            original_content_url=image_url,
-                            preview_image_url=optimize_url
-                        ), 
+                        original_content_url=image_url,
+                        preview_image_url=optimize_url
                     )
                 ]
             )
