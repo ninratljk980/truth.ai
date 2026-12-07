@@ -120,7 +120,7 @@ def handle_image_message(event):
         line_bot_api.reply_message_with_http_info(
             ReplyMessageRequest(
                 reply_token=event.reply_token,
-                messages=[ generate_flex_message(json.dumps(factcheck_result)) ]
+                messages=[ generate_flex_message(json.dumps(factcheck_result, ensure_ascii=False)) ]
                     #ImageMessage(original_content_url=image_url, preview_image_url=optimize_url )]
             )
         )
