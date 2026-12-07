@@ -44,6 +44,7 @@ def callback():
 
 @handler.add(MessageEvent, message=TextMessageContent)
 def handle_message(event):
+    print(event)
     print(event.message)
     with ApiClient(configuration) as api_client:
         line_bot_api = MessagingApi(api_client)
