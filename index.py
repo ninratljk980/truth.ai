@@ -85,6 +85,9 @@ def handle_message(event):
         print(f"Image created")
         image.save(f"{event.message.id}.jpg")
         print(f"Image saved as {event.message.id}.jpg")
+        with open(f"{event.message.id}.jpg", "rb") as fd:
+            image = fd.read()
+
         image_url = upload(image, public_id=f"{event.message.id}")["secure_url"]
         optimize_url = cloudinary_url(f"{event.message.id}", fetch_format="auto", quality="auto")
 
