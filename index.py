@@ -19,6 +19,7 @@ from linebot.v3.messaging import (
     MessagingApi,
     MessagingApiBlob,
     ReplyMessageRequest,
+    ShowLoadingAnimationRequest,
     TextMessage,
     ImageMessage,
 )
@@ -71,7 +72,7 @@ def handle_message(event):
         )
 
 @handler.add(MessageEvent, message=ImageMessageContent)
-def handle_message(event):
+def handle_image_message(event):
     print("Image message received")
     print(event.message)
     with ApiClient(configuration) as api_client:
@@ -79,6 +80,8 @@ def handle_message(event):
         msg_content = api_instance.get_message_content(event.message.id)
         
         print("Message content received")
+        print(event.source, event.source.user_id)
+        print(api_instance.show_loading_animation(ShowLoadingAnimationRequest(chat_id=event.source.user_id)))
         
         image = Image.open(io.BytesIO(msg_content))
         print(f"Image created")
