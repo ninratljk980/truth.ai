@@ -49,11 +49,6 @@ def callback():
 def handle_message(event):
     with ApiClient(configuration) as api_client:
         # test
-        api_instance = MessagingApiBlob(api_client)
-        msg_content = api_instance.get_message_content(event.message.id)
-        print("Message content received")
-        print(msg_content.decode("utf-8"))
-
         line_bot_api = MessagingApi(api_client)
         line_bot_api.reply_message_with_http_info(
             ReplyMessageRequest(
