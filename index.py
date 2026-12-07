@@ -49,7 +49,7 @@ cloudinary_config(
 def generate_flex_message(text):
     return FlexMessage(
         alt_text="Flex Message",
-        contents=FlexContainer.from_json({
+        contents=FlexContainer.from_json(json.dumps({
             "type": "bubble",
             "body": {
                 "type": "box",
@@ -62,7 +62,7 @@ def generate_flex_message(text):
                     }
                 ]
             }
-        })
+        }))
     )
 
 @app.route("/callback", methods=['POST'])
