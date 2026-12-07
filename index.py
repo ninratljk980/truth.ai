@@ -88,10 +88,11 @@ def handle_message(event):
             image = fd.read()
 
         image_url = upload(image, public_id=f"{event.message.id}")["secure_url"]
-        optimize_url = cloudinary_url(f"{event.message.id}", fetch_format="auto", quality="auto")
+        optimize_url, _ = cloudinary_url(f"{event.message.id}", fetch_format="auto", quality="auto")
 
         print(f"Image uploaded to Cloudinary: {image_url}")
         #print(base64.b64encode(msg_content).decode("utf-8"))
+        print(f"Optimized image URL: {optimize_url}")
         line_bot_api = MessagingApi(api_client)
         line_bot_api.reply_message_with_http_info(
             ReplyMessageRequest(
