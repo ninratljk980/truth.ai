@@ -12,7 +12,8 @@ from linebot.v3.messaging import (
     ApiClient,
     MessagingApi,
     ReplyMessageRequest,
-    TextMessage
+    TextMessage,
+    ImageMessage,
 )
 from linebot.v3.webhooks import (
     MessageEvent,
@@ -45,8 +46,6 @@ def callback():
 
 @handler.add(MessageEvent, message=TextMessageContent)
 def handle_message(event):
-    print(event)
-    print(event.message)
     with ApiClient(configuration) as api_client:
         line_bot_api = MessagingApi(api_client)
         line_bot_api.reply_message_with_http_info(
@@ -58,16 +57,16 @@ def handle_message(event):
 
 @handler.add(MessageEvent, message=ImageMessageContent)
 def handle_message(event):
-    print(event)
+    print("Image message received")
     print(event.message)
-    with ApiClient(configuration) as api_client:
-        line_bot_api = MessagingApi(api_client)
-        line_bot_api.reply_message_with_http_info(
-            ReplyMessageRequest(
-                reply_token=event.reply_token,
-                messages=[TextMessage(text=event.message.text)]
-            )
-        )
+    #with ApiClient(configuration) as api_client:
+    #    line_bot_api = MessagingApi(api_client)
+    #    line_bot_api.reply_message_with_http_info(
+    #        ReplyMessageRequest(
+    #            reply_token=event.reply_token,
+    #            messages=[ImageMessage(text=event.message)]
+    #        )
+    #    )
 
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=25990)
