@@ -1,6 +1,7 @@
 import os
 import io
 import base64
+import json
 from ai_module import factcheck_image
 from PIL import Image
 from cloudinary import config as cloudinary_config
