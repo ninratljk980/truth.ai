@@ -2,7 +2,7 @@ import os
 import io
 import base64
 from PIL import Image
-from cloudnary import config as cloudinary_config
+from cloudinary import config as cloudinary_config
 from cloudinary.uploader import upload
 from cloudinary.utils import cloudinary_url
 from dotenv import load_dotenv
