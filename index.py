@@ -97,8 +97,7 @@ def handle_message(event):
 @handler.add(MessageEvent, message=ImageMessageContent)
 def handle_image_message(event):
     with ApiClient(configuration) as api_client:
-        api_instance = MessagingApi(api_client)
-        api_instance.show_loading_animation(ShowLoadingAnimationRequest(chat_id=event.source.user_id))
+        MessagingApi(api_client).show_loading_animation(ShowLoadingAnimationRequest(chat_id=event.source.user_id))
         
         api_instanceBlob = MessagingApiBlob(api_client)
         msg_content = api_instanceBlob.get_message_content(event.message.id)
@@ -121,7 +120,7 @@ def handle_image_message(event):
         line_bot_api.reply_message_with_http_info(
             ReplyMessageRequest(
                 reply_token=event.reply_token,
-                messages=[ generate_flex_message(factcheck_result) ]
+                messages=[ generate_flex_message(json.dumps(factcheck_result)) ]
                     #ImageMessage(original_content_url=image_url, preview_image_url=optimize_url )]
             )
         )

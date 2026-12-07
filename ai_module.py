@@ -39,4 +39,4 @@ def factcheck_image(image_path):
             }
         ]
     )
-    return response.choices[0].message.content
+    return json.loads(response.choices[0].message.content)
