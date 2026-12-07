@@ -1,4 +1,6 @@
 import os
+import io
+from PIL import Image
 from dotenv import load_dotenv
 from flask import Flask, request, abort
 from linebot.v3 import (
@@ -64,6 +66,9 @@ def handle_message(event):
     with ApiClient(configuration) as api_client:
         api_instance = MessagingApiBlob(api_client)
         msg_content = api_instance.get_message_content(event.message.id)
+        image = Image.open(io.BytesIO(msg_content))
+        image.save(f"{event.message.id}.jpg")
+
         print("Message content received")
         print(msg_content.decode("utf-8"))
     #    line_bot_api = MessagingApi(api_client)
