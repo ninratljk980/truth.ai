@@ -22,7 +22,7 @@ def factcheck_image(image_path):
             {
                 "role": "user",
                 "content": [
-                    {"type": "text", "text": f"Make a JSON response with the following structure based on this image. DO NOT leave any fields blank (null) or go outside the structure as the code does not filter the response and may crash if sent a regular string. {
+                    {"type": "text", "text": f"Make a JSON response (no markdowns and do not generate texts outside the structure) with the following structure based on this image. DO NOT leave any fields blank (null) {
                         json.dumps({
                             "ai_generated_probability": 0.0,
                             "short_description": "This is a short description of what is inside this picture. (Required)",
