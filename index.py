@@ -11,6 +11,7 @@ from linebot.v3.messaging import (
     Configuration,
     ApiClient,
     MessagingApi,
+    MessagingApiBlob,
     ReplyMessageRequest,
     TextMessage,
     ImageMessage,
@@ -59,7 +60,11 @@ def handle_message(event):
 def handle_message(event):
     print("Image message received")
     print(event.message)
-    #with ApiClient(configuration) as api_client:
+    with ApiClient(configuration) as api_client:
+        api_instance = MessagingApiBlob(api_client)
+        msg_content = api_instance.get_message_content(event.message.id)
+        print("Message content received")
+        print(msg_content)
     #    line_bot_api = MessagingApi(api_client)
     #    line_bot_api.reply_message_with_http_info(
     #        ReplyMessageRequest(
