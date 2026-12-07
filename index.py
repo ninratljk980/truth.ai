@@ -1,6 +1,10 @@
 import os
 import io
+import base64
 from PIL import Image
+from cloudnary import config as cloudinary_config
+from cloudinary.uploader import upload
+from cloudinary.utils import cloudinary_url
 from dotenv import load_dotenv
 from flask import Flask, request, abort
 from linebot.v3 import (
@@ -22,6 +26,7 @@ from linebot.v3.webhooks import (
     MessageEvent,
     TextMessageContent,
     ImageMessageContent,
+    ContentProvider,
 )
 
 load_dotenv()
@@ -30,6 +35,13 @@ app = Flask(__name__)
 
 configuration = Configuration(access_token=os.getenv('LINE_CHANNEL_ACCESS_TOKEN'))
 handler = WebhookHandler(os.getenv('LINE_CHANNEL_SECRET'))
+
+cloudinary_config(
+    cloud_name=os.getenv("CLOUDINARY_CLOUD_NAME"),
+    api_key=os.getenv("CLOUDINARY_API_KEY"),
+    api_secret=os.getenv("CLOUDINARY_API_SECRET"),
+    secure=True
+)
 
 @app.route("/callback", methods=['POST'])
 def callback():
@@ -66,18 +78,31 @@ def handle_message(event):
     with ApiClient(configuration) as api_client:
         api_instance = MessagingApiBlob(api_client)
         msg_content = api_instance.get_message_content(event.message.id)
+        
         image = Image.open(io.BytesIO(msg_content))
         image.save(f"{event.message.id}.jpg")
+        image_url = upload(image, public_id=f"{event.message.id}")["secure_url"]
+        optimize_url = cloudinary_url(f"{event.message.id}", fetch_format="auto", quality="auto")
 
         print("Message content received")
-        print(msg_content.decode("utf-8"))
-    #    line_bot_api = MessagingApi(api_client)
-    #    line_bot_api.reply_message_with_http_info(
-    #        ReplyMessageRequest(
-    #            reply_token=event.reply_token,
-    #            messages=[ImageMessage(text=event.message)]
-    #        )
-    #    )
+        print(f"Image saved as {event.message.id}.jpg")
+        print(f"Image uploaded to Cloudinary: {image_url}")
+        print(base64.b64encode(msg_content).decode("utf-8"))
+        line_bot_api = MessagingApi(api_client)
+        line_bot_api.reply_message_with_http_info(
+            ReplyMessageRequest(
+                reply_token=event.reply_token,
+                messages=[
+                    ImageMessage(
+                        content_provider=ContentProvider(
+                            type="external", 
+                            original_content_url=image_url,
+                            preview_image_url=optimize_url
+                        ), 
+                    )
+                ]
+            )
+       )
 
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=25990)
