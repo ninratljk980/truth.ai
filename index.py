@@ -77,26 +77,19 @@ def handle_image_message(event):
     print(event.message)
     with ApiClient(configuration) as api_client:
         api_instance = MessagingApi(api_client)
+        api_instance.show_loading_animation(ShowLoadingAnimationRequest(chat_id=event.source.user_id))
+        
         api_instanceBlob = MessagingApiBlob(api_client)
         msg_content = api_instanceBlob.get_message_content(event.message.id)
         
-        print("Message content received")
-        print(event.source, event.source.user_id)
-        print(api_instance.show_loading_animation(ShowLoadingAnimationRequest(chat_id=event.source.user_id)))
-        
         image = Image.open(io.BytesIO(msg_content))
-        print(f"Image created")
         image.save(f"{event.message.id}.jpg")
-        print(f"Image saved as {event.message.id}.jpg")
         with open(f"{event.message.id}.jpg", "rb") as fd:
             image = fd.read()
 
         image_url = upload(image, public_id=f"{event.message.id}")["secure_url"]
         optimize_url, _ = cloudinary_url(f"{event.message.id}", fetch_format="auto", quality="auto")
 
-        print(f"Image uploaded to Cloudinary: {image_url}")
-        #print(base64.b64encode(msg_content).decode("utf-8"))
-        print(f"Optimized image URL: {optimize_url}")
         line_bot_api = MessagingApi(api_client)
         line_bot_api.reply_message_with_http_info(
             ReplyMessageRequest(
