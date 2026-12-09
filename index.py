@@ -47,20 +47,123 @@ cloudinary_config(
     secure=True
 )
 
-def generate_flex_message(text):
+def generate_flex_message(data, image_url):
     return FlexMessage(
         alt_text="Flex Message",
         contents=FlexContainer.from_json(json.dumps({
             "type": "bubble",
+            "hero": {
+                "type": "image",
+                "url": image_url,
+                "size": "full",
+                "aspectRatio": "20:10",
+                "aspectMode": "cover",
+                "action": {
+                "type": "uri",
+                "uri": "https://line.me/"
+                }
+            },
             "body": {
                 "type": "box",
                 "layout": "vertical",
                 "contents": [
+                {
+                    "type": "text",
+                    "text": "ภาพนี้ไม่ใช่ภาพจาก AI", # to do: change text based on probability
+                    "weight": "bold",
+                    "size": "xl",
+                    "wrap": True
+                },
+                {
+                    "type": "box",
+                    "layout": "vertical",
+                    "margin": "lg",
+                    "spacing": "sm",
+                    "contents": [
+                    {
+                        "type": "box",
+                        "layout": "baseline",
+                        "spacing": "sm",
+                        "contents": [
+                        {
+                            "type": "text",
+                            "text": "ความเป็นไปได้ของ AI",
+                            "color": "#6b6b6b",
+                            "size": "lg",
+                            "flex": 15,
+                            "wrap": True,
+                            "decoration": "underline"
+                        }
+                        ]
+                    },
                     {
                         "type": "text",
-                        "text": text,
+                        "text": f"{round(data["ai_generated_probability"] * 100)}%",
+                        "contents": [],
+                        "weight": "bold",
+                        "size": "lg",
+                        "margin": "sm",
+                        "wrap": True
+                    },
+                    {
+                        "type": "separator",
+                        "margin": "lg"
+                    },
+                    {
+                        "type": "box",
+                        "layout": "baseline",
+                        "spacing": "sm",
+                        "contents": [
+                        {
+                            "type": "text",
+                            "text": "คำอธิบายภาพ",
+                            "color": "#6b6b6b",
+                            "size": "lg",
+                            "flex": 15,
+                            "decoration": "underline",
+                            "wrap": True
+                        }
+                        ]
+                    },
+                    {
+                        "type": "text",
+                        "text": data["short_description"],
+                        "contents": [],
+                        "size": "lg",
+                        "margin": "sm",
+                        "wrap": True,
+                        "weight": "regular"
+                    },
+                    {
+                        "type": "separator",
+                        "margin": "lg"
+                    },
+                    {
+                        "type": "box",
+                        "layout": "baseline",
+                        "contents": [
+                        {
+                            "type": "text",
+                            "text": "คำชี้แจง",
+                            "contents": [],
+                            "flex": 15,
+                            "wrap": True,
+                            "size": "lg",
+                            "color": "#6b6b6b",
+                            "decoration": "underline"
+                        }
+                        ]
+                    },
+                    {
+                        "type": "text",
+                        "text": data["short_clarification"],
+                        "contents": [],
+                        "margin": "sm",
+                        "size": "lg",
                         "wrap": True
                     }
+                    ]
+                }
                 ]
             }
         }))
@@ -120,7 +223,7 @@ def handle_image_message(event):
         line_bot_api.reply_message_with_http_info(
             ReplyMessageRequest(
                 reply_token=event.reply_token,
-                messages=[ generate_flex_message(json.dumps(factcheck_result, ensure_ascii=False)) ]
+                messages=[ generate_flex_message(factcheck_result, optimize_url) ]
                     #ImageMessage(original_content_url=image_url, preview_image_url=optimize_url )]
             )
         )
