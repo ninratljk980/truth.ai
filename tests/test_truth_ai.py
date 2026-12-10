@@ -219,6 +219,14 @@ def _ensure_stub_dependencies():
             sys.modules["linebot.v3.messaging"] = msg
             sys.modules["linebot.v3.webhooks"] = wh
 
+    if "linkpreview" not in sys.modules:
+        try:
+            import linkpreview  # noqa: F401
+        except ImportError:
+            lp_mod = types.ModuleType("linkpreview")
+            lp_mod.link_preview = MagicMock(return_value=types.SimpleNamespace(absolute_image=None))
+            sys.modules["linkpreview"] = lp_mod
+
 
 _ensure_stub_dependencies()
 reach_client = importlib.import_module("reach_client")
@@ -252,9 +260,10 @@ class TestAiModule(unittest.TestCase):
                 "short_clarification": "ไม่มีหลักฐานทางวิทยาศาสตร์รองรับ",
             })
         )
-        result = ai_module.factcheck_text("ดื่มน้ำมะนาวรักษาทุกโรคได้")
+        result, urls = ai_module.factcheck_text("ดื่มน้ำมะนาวรักษาทุกโรคได้")
         self.assertEqual(result["misinformation_probability"], 0.85)
         self.assertIn("น้ำมะนาว", result["short_description"])
+        self.assertIsNone(urls)
         self.mock_client.chat.completions.create.assert_called_once()
 
     def test_factcheck_text_with_urls_strips_markdown_fences_and_clamps(self):
@@ -276,9 +285,10 @@ class TestAiModule(unittest.TestCase):
                 }
             ],
         ) as mock_fetch:
-            result = ai_module.factcheck_text("ตรวจสอบข่าว https://youtu.be/abc123 และ https://example.com/b")
+            result, returned_urls = ai_module.factcheck_text("ตรวจสอบข่าว https://youtu.be/abc123 และ https://example.com/b")
         mock_fetch.assert_called_once_with(["https://youtu.be/abc123", "https://example.com/b"])
         self.assertEqual(result["misinformation_probability"], 1.0)
+        self.assertEqual(returned_urls, ["https://youtu.be/abc123", "https://example.com/b"])
         sent_prompt = self.mock_client.chat.completions.create.call_args.kwargs["messages"][0]["content"]
         self.assertIn("https://youtu.be/abc123", sent_prompt)
         self.assertIn("https://example.com/b", sent_prompt)
@@ -294,10 +304,26 @@ class TestAiModule(unittest.TestCase):
             })
         )
         with patch.object(ai_module, "fetch_urls_context", return_value=[]):
-            result = ai_module.factcheck_text("เช็กข่าว https://example.com/offline")
+            result, urls = ai_module.factcheck_text("เช็กข่าว https://example.com/offline")
         self.assertEqual(result["misinformation_probability"], 0.3)
+        self.assertIsNone(urls)
         sent_prompt = self.mock_client.chat.completions.create.call_args.kwargs["messages"][0]["content"]
         self.assertNotIn("Fetched link content:", sent_prompt)
+        self.assertIn("0.40 to 0.69", sent_prompt)
+
+    def test_format_url_contexts_marks_missing_youtube_transcript(self):
+        formatted = ai_module._format_url_contexts(
+            [
+                {
+                    "url": "https://www.youtube.com/watch?v=xyz",
+                    "channel": "youtube",
+                    "title": "Sample Video",
+                    "text": "Description only",
+                    "transcript": "",
+                }
+            ]
+        )
+        self.assertIn("Transcript: (unavailable", formatted)
 
     def test_factcheck_text_empty_raises(self):
         with self.assertRaises(ValueError):
@@ -420,11 +446,14 @@ class TestIndexApp(unittest.TestCase):
         with patch.object(index, "MessagingApi", return_value=mock_api), patch.object(
             index,
             "factcheck_text",
-            return_value={
-                "misinformation_probability": 0.1,
-                "short_description": "สรุป",
-                "short_clarification": "ชี้แจง",
-            },
+            return_value=(
+                {
+                    "misinformation_probability": 0.1,
+                    "short_description": "สรุป",
+                    "short_clarification": "ชี้แจง",
+                },
+                None,
+            ),
         ) as mock_fc:
             index.handle_message(event)
 
@@ -519,7 +548,7 @@ class TestIndexApp(unittest.TestCase):
             self.assertEqual(res.status_code, 200)
             self.assertEqual(res.get_data(as_text=True), "OK")
 
-    def test_on_follow_sends_welcome_text_message(self):
+    def test_on_follow_sends_welcome_flex_message(self):
         event = types.SimpleNamespace(reply_token="follow-tok")
         mock_api = MagicMock()
         with patch.object(index, "MessagingApi", return_value=mock_api):
@@ -528,10 +557,18 @@ class TestIndexApp(unittest.TestCase):
         req = mock_api.reply_message_with_http_info.call_args.args[0]
         self.assertEqual(req.reply_token, "follow-tok")
         self.assertEqual(len(req.messages), 1)
-        self.assertEqual(req.messages[0].text, index.WELCOME_MESSAGE)
+        self.assertIn("แมวดูAI", req.messages[0].alt_text)
+        bubble = _flex_dict(req.messages[0])
+        self.assertEqual(bubble["body"]["contents"][1]["text"], "แมวดูAI")
 
 
 class TestReachClient(unittest.TestCase):
+    def setUp(self):
+        reach_client.clear_cache()
+
+    def tearDown(self):
+        reach_client.clear_cache()
+
     def test_fetch_url_context_disabled_or_non_http_returns_none(self):
         with patch.dict(os.environ, {"AGENT_REACH_ENABLED": "false"}, clear=False):
             self.assertIsNone(reach_client.fetch_url_context("https://youtube.com/watch?v=123"))
@@ -656,6 +693,58 @@ class TestReachClient(unittest.TestCase):
         with patch.dict(os.environ, {"AGENT_REACH_TIMEOUT_SECONDS": "-1"}, clear=False):
             with self.assertRaises(ValueError):
                 reach_client._get_timeout_seconds()
+
+    def test_fetch_url_context_caches_successful_result_and_respects_ttl_zero(self):
+        envelope = {
+            "ok": True,
+            "channel": "web",
+            "items": [{"title": "Cached Page", "url": "https://example.com/cached", "text": "Body"}],
+        }
+        with patch.object(reach_client, "_run_in_process_read", return_value=envelope) as mock_read:
+            first = reach_client.fetch_url_context("https://example.com/cached")
+            second = reach_client.fetch_url_context("https://example.com/cached")
+        self.assertEqual(mock_read.call_count, 1)
+        self.assertEqual(first, second)
+        self.assertIsNot(first, second)
+
+        reach_client.clear_cache()
+        with patch.dict(os.environ, {"AGENT_REACH_CACHE_TTL_SECONDS": "0"}, clear=False):
+            with patch.object(reach_client, "_run_in_process_read", return_value=envelope) as mock_uncached:
+                reach_client.fetch_url_context("https://example.com/cached")
+                reach_client.fetch_url_context("https://example.com/cached")
+        self.assertEqual(mock_uncached.call_count, 2)
+
+        with patch.dict(os.environ, {"AGENT_REACH_CACHE_TTL_SECONDS": "-5"}, clear=False):
+            with self.assertRaises(ValueError):
+                reach_client._get_cache_ttl_seconds()
+
+    def test_rate_limited_youtube_triggers_channel_cooldown_without_blocking_web(self):
+        rate_limit_env = {
+            "ok": False,
+            "channel": "youtube",
+            "error": {
+                "code": "RATE_LIMITED",
+                "message": "Platform reported a rate limit",
+                "hint": "Wait 120 seconds before retrying this channel.",
+            },
+        }
+        web_env = {
+            "ok": True,
+            "channel": "web",
+            "items": [{"title": "Web Article", "url": "https://example.com/article", "text": "Content"}],
+        }
+
+        def _fake_read(url, timeout):
+            return rate_limit_env if "youtube.com" in url else web_env
+
+        with patch.object(reach_client, "_run_in_process_read", side_effect=_fake_read) as mock_read:
+            self.assertIsNone(reach_client.fetch_url_context("https://www.youtube.com/watch?v=first"))
+            self.assertIsNone(reach_client.fetch_url_context("https://www.youtube.com/watch?v=second"))
+            web_ctx = reach_client.fetch_url_context("https://example.com/article")
+
+        self.assertEqual(mock_read.call_count, 2)
+        self.assertIsNotNone(web_ctx)
+        self.assertEqual(web_ctx["title"], "Web Article")
 
 
 if __name__ == "__main__":
