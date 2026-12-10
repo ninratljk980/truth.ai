@@ -10,7 +10,7 @@ concepts: ["[[thai-ai-fact-checking-bot]]"]
 research: []
 depends_on: []
 supersedes: []
-links: ["[[line-webhook-and-flex-ui]]", "[[2026-12-10-initial-project-inspection-and-second-brain-setup]]", "[[2026-12-10-critical-bugs-fixed-and-unit-tests-added]]"]
+links: ["[[line-webhook-and-flex-ui]]", "[[2026-12-10-initial-project-inspection-and-second-brain-setup]]", "[[2026-12-10-critical-bugs-fixed-and-unit-tests-added]]", "[[2026-12-10-reliability-config-validation-wsgi-and-expanded-tests]]"]
 ---
 # AI Fact-Check Engine
 
@@ -18,6 +18,7 @@ links: ["[[line-webhook-and-flex-ui]]", "[[2026-12-10-initial-project-inspection
 Implemented in `ai_module.py`, this subsystem wraps the OpenAI Python SDK configured against DeepSeek (`base_url="https://api.deepseek.com"`, `OPENAI_API_KEY`, model `"deepseek-flash"`) to analyze images (and planned text/URL inputs) and return structured Thai-language JSON verdicts.
 
 ## 2. Connected Concepts & Research
+- Linked: [[2026-12-10-reliability-config-validation-wsgi-and-expanded-tests]]
 - Linked: [[2026-12-10-critical-bugs-fixed-and-unit-tests-added]]
 - Linked: [[2026-12-10-initial-project-inspection-and-second-brain-setup]]
 - Concepts: [[thai-ai-fact-checking-bot]]
@@ -25,12 +26,13 @@ Implemented in `ai_module.py`, this subsystem wraps the OpenAI Python SDK config
 
 ## 3. Components, Interfaces & Data Contracts
 ### 3.1 Public Interfaces / APIs
-- `factcheck_image(image_path: str) -> dict`:
-  - Reads `image_path` from disk, detects MIME type from magic bytes (`_detect_image_mime_type`, fallback `mimetypes`), base64-encodes it, and sends a multimodal chat completion request (`model="deepseek-flash"`).
+- `factcheck_image_bytes(image_bytes: bytes, mime_type: str | None = None, image_path: str = "") -> dict`:
+  - Validates non-empty `image_bytes`, resolves MIME type from magic bytes (`_detect_image_mime_type`, fallback `mimetypes`), base64-encodes it, and sends a multimodal chat completion request (`model="deepseek-flash"`).
   - Returns validated dict with:
     - `ai_generated_probability` (`float`, clamped to `[0.0, 1.0]`)
     - `short_description` (`str`, Thai)
     - `short_clarification` (`str`, Thai)
+- `factcheck_image(image_path: str) -> dict`: Reads an image file from disk and delegates to `factcheck_image_bytes`.
 - `factcheck_text(text: str) -> dict`:
   - Validates non-empty input, extracts URLs via `URLExtract().find_urls(text)` as context, and sends a text fact-check prompt (`model="deepseek-flash"`).
   - Returns validated dict with:
@@ -38,7 +40,7 @@ Implemented in `ai_module.py`, this subsystem wraps the OpenAI Python SDK config
     - `short_description` (`str`, Thai)
     - `short_clarification` (`str`, Thai)
 - `_parse_factcheck_response(raw_content: str, probability_key: str) -> dict`: Strips optional markdown code fences, parses JSON, clamps probability, and enforces non-empty description/clarification fields.
-- `_get_client()`: Lazily initializes `OpenAI(api_key=..., base_url="https://api.deepseek.com")` using `OPENAI_API_KEY`.
+- `_get_client()` / `_get_timeout_seconds()`: Lazily initializes `OpenAI(api_key=..., base_url="https://api.deepseek.com", timeout=...)` using `OPENAI_API_KEY` and `DEEPSEEK_TIMEOUT_SECONDS` (default `25.0`).
 
 ### 3.2 Internal Data Flow
 1. `factcheck_image` / `factcheck_text` builds prompt (and `image_url` data URI for images) and calls `_request_json_completion`.

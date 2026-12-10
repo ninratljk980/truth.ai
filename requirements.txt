@@ -5,3 +5,4 @@ pillow
 cloudinary
 openai
 urlextract
+waitress

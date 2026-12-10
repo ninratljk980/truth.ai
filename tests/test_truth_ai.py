@@ -251,8 +251,59 @@ class TestAiModule(unittest.TestCase):
         image_url = sent_content[1]["image_url"]["url"]
         self.assertTrue(image_url.startswith("data:image/jpeg;base64,"))
 
+    def test_factcheck_image_bytes_detects_png_and_rejects_empty(self):
+        with self.assertRaises(ValueError):
+            ai_module.factcheck_image_bytes(b"")
+
+        self.mock_client.chat.completions.create.return_value = _fake_completion(
+            json.dumps({
+                "ai_generated_probability": 0.75,
+                "short_description": "ภาพ PNG",
+                "short_clarification": "มีรายละเอียดสร้างด้วย AI",
+            })
+        )
+        result = ai_module.factcheck_image_bytes(b"\x89PNG\r\n\x1a\nfake-png")
+        self.assertEqual(result["ai_generated_probability"], 0.75)
+        sent_content = self.mock_client.chat.completions.create.call_args.kwargs["messages"][0]["content"]
+        self.assertTrue(sent_content[1]["image_url"]["url"].startswith("data:image/png;base64,"))
+
+    def test_get_client_uses_configured_timeout_and_validates_invalid_values(self):
+        ai_module.client = None
+        with patch.dict(os.environ, {"OPENAI_API_KEY": "test-key", "DEEPSEEK_TIMEOUT_SECONDS": "12.5"}, clear=False):
+            with patch.object(ai_module, "OpenAI") as mock_openai:
+                ai_module._get_client()
+                mock_openai.assert_called_once_with(
+                    api_key="test-key",
+                    base_url=ai_module.DEEPSEEK_BASE_URL,
+                    timeout=12.5,
+                )
+
+        with patch.dict(os.environ, {"DEEPSEEK_TIMEOUT_SECONDS": "0"}, clear=False):
+            with self.assertRaises(ValueError):
+                ai_module._get_timeout_seconds()
+
+        with patch.dict(os.environ, {"DEEPSEEK_TIMEOUT_SECONDS": "abc"}, clear=False):
+            with self.assertRaises(ValueError):
+                ai_module._get_timeout_seconds()
+
 
 class TestIndexApp(unittest.TestCase):
+    def test_validate_config_reports_missing_and_passes_when_complete(self):
+        with patch.dict(os.environ, {}, clear=True):
+            with self.assertRaises(RuntimeError) as ctx:
+                index.validate_config()
+            self.assertIn("LINE_CHANNEL_ACCESS_TOKEN", str(ctx.exception))
+            self.assertIn("CLOUDINARY_API_SECRET", str(ctx.exception))
+
+        complete_env = {name: "val" for name in index.REQUIRED_ENV_VARS}
+        with patch.dict(os.environ, complete_env, clear=True):
+            index.validate_config()
+
+    def test_health_endpoint_returns_ok(self):
+        body, status = index.health()
+        self.assertEqual(status, 200)
+        self.assertEqual(body, {"status": "ok"})
+
     def test_generate_flex_message_verdict_tiers_and_hero_uri(self):
         cases = [
             (0.15, "ภาพนี้ไม่น่าใช่ภาพจาก AI", "#2E7D32"),
@@ -309,7 +360,7 @@ class TestIndexApp(unittest.TestCase):
         self.assertEqual(len(req.messages), 1)
         self.assertEqual(req.messages[0].contents["body"]["contents"][0]["text"], "ข้อมูลนี้มีแนวโน้มน่าเชื่อถือ")
 
-    def test_handle_image_message_converts_rgba_and_cleans_temp_file_on_error(self):
+    def test_handle_image_message_uses_in_memory_jpeg_and_falls_back_on_error(self):
         event = types.SimpleNamespace(
             reply_token="tok-2",
             source=types.SimpleNamespace(user_id="U123"),
@@ -318,8 +369,6 @@ class TestIndexApp(unittest.TestCase):
         mock_api = MagicMock()
         mock_blob_api = MagicMock()
         mock_blob_api.get_message_content.return_value = b"raw-image-bytes"
-
-        created_paths = []
 
         class _FakeImage:
             mode = "RGBA"
@@ -334,33 +383,65 @@ class TestIndexApp(unittest.TestCase):
                 self.converted_to = mode
                 return self
 
-            def save(self, path, format=None):
-                created_paths.append(path)
-                with open(path, "wb") as f:
-                    f.write(b"\xff\xd8\xff\xe0jpeg")
+            def save(self, buffer, format=None):
+                buffer.write(b"\xff\xd8\xff\xe0in-memory-jpeg")
 
         fake_img = _FakeImage()
         with (
             patch.object(index, "MessagingApi", return_value=mock_api),
             patch.object(index, "MessagingApiBlob", return_value=mock_blob_api),
             patch.object(index.Image, "open", return_value=fake_img),
-            patch.object(index, "upload", return_value={"secure_url": "https://cdn/x.jpg"}),
+            patch.object(index, "upload", return_value={"secure_url": "https://cdn/x.jpg"}) as mock_upload,
             patch.object(index, "cloudinary_url", return_value=("https://cdn/opt.jpg", {})),
-            patch.object(index, "factcheck_image", side_effect=RuntimeError("API down")),
+            patch.object(
+                index,
+                "factcheck_image_bytes",
+                return_value={
+                    "ai_generated_probability": 0.9,
+                    "short_description": "ภาพ AI",
+                    "short_clarification": "สังเกตพื้นผิว",
+                },
+            ) as mock_fc,
         ):
             index.handle_image_message(event)
 
         self.assertEqual(fake_img.converted_to, "RGB")
-        self.assertEqual(len(created_paths), 1)
-        self.assertFalse(os.path.exists(created_paths[0]))
+        mock_upload.assert_called_once_with(b"\xff\xd8\xff\xe0in-memory-jpeg", public_id="M2")
+        mock_fc.assert_called_once_with(b"\xff\xd8\xff\xe0in-memory-jpeg", mime_type="image/jpeg")
         req = mock_api.reply_message_with_http_info.call_args.args[0]
-        self.assertIn("ไม่สามารถตรวจสอบรูปภาพนี้ได้", req.messages[0].text)
+        self.assertEqual(req.messages[0].contents["body"]["contents"][0]["text"], "ภาพนี้น่าจะเป็นภาพจาก AI")
 
-    def test_callback_missing_signature_returns_400(self):
+        with (
+            patch.object(index, "MessagingApi", return_value=mock_api),
+            patch.object(index, "MessagingApiBlob", return_value=mock_blob_api),
+            patch.object(index.Image, "open", return_value=fake_img),
+            patch.object(index, "upload", return_value={"secure_url": "https://cdn/x.jpg"}),
+            patch.object(index, "cloudinary_url", return_value=("https://cdn/opt.jpg", {})),
+            patch.object(index, "factcheck_image_bytes", side_effect=RuntimeError("API down")),
+        ):
+            index.handle_image_message(event)
+
+        err_req = mock_api.reply_message_with_http_info.call_args.args[0]
+        self.assertIn("ไม่สามารถตรวจสอบรูปภาพนี้ได้", err_req.messages[0].text)
+
+    def test_callback_signature_validation_paths(self):
         index.request.headers = {}
         with self.assertRaises(Exception) as ctx:
             index.callback()
         self.assertEqual(getattr(ctx.exception, "code", None), 400)
+
+        index.request.headers = {"X-Line-Signature": "bad-sig"}
+        index.request._data = "{}"
+        with patch.object(index.handler, "handle", side_effect=index.InvalidSignatureError()):
+            with self.assertRaises(Exception) as ctx:
+                index.callback()
+            self.assertEqual(getattr(ctx.exception, "code", None), 400)
+
+        index.request.headers = {"X-Line-Signature": "valid-sig"}
+        with patch.object(index.handler, "handle") as mock_handle:
+            res = index.callback()
+        mock_handle.assert_called_once_with("{}", "valid-sig")
+        self.assertEqual(res, "OK")
 
 
 if __name__ == "__main__":

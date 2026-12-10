@@ -11,11 +11,26 @@ load_dotenv()
 
 DEEPSEEK_BASE_URL = "https://api.deepseek.com"
 DEFAULT_MODEL = "deepseek-flash"
+DEFAULT_TIMEOUT_SECONDS = 25.0
 
 client = None
 extractor = URLExtract()
 
 _CODE_FENCE_RE = re.compile(r"^```(?:json)?\s*|\s*```$", re.IGNORECASE)
+
+
+def _get_timeout_seconds() -> float:
+    """Read and validate the DeepSeek API request timeout from environment."""
+    raw = os.getenv("DEEPSEEK_TIMEOUT_SECONDS")
+    if raw is None or not raw.strip():
+        return DEFAULT_TIMEOUT_SECONDS
+    try:
+        timeout = float(raw)
+    except ValueError as exc:
+        raise ValueError(f"Invalid DEEPSEEK_TIMEOUT_SECONDS value: {raw!r}") from exc
+    if timeout <= 0:
+        raise ValueError("DEEPSEEK_TIMEOUT_SECONDS must be greater than 0.")
+    return timeout
 
 
 def _get_client():
@@ -26,11 +41,15 @@ def _get_client():
     api_key = os.getenv("OPENAI_API_KEY")
     if not api_key:
         raise RuntimeError("OPENAI_API_KEY environment variable is not set.")
-    client = OpenAI(api_key=api_key, base_url=DEEPSEEK_BASE_URL)
+    client = OpenAI(
+        api_key=api_key,
+        base_url=DEEPSEEK_BASE_URL,
+        timeout=_get_timeout_seconds(),
+    )
     return client
 
 
-def _detect_image_mime_type(image_path: str, image_bytes: bytes) -> str:
+def _detect_image_mime_type(image_bytes: bytes, image_path: str = "") -> str:
     """Detect image MIME type from magic bytes, falling back to file extension."""
     if image_bytes.startswith(b"\xff\xd8\xff"):
         return "image/jpeg"
@@ -40,8 +59,11 @@ def _detect_image_mime_type(image_path: str, image_bytes: bytes) -> str:
         return "image/gif"
     if len(image_bytes) >= 12 and image_bytes[:4] == b"RIFF" and image_bytes[8:12] == b"WEBP":
         return "image/webp"
-    guessed, _ = mimetypes.guess_type(image_path)
-    return guessed or "image/jpeg"
+    if image_path:
+        guessed, _ = mimetypes.guess_type(image_path)
+        if guessed:
+            return guessed
+    return "image/jpeg"
 
 
 def _parse_factcheck_response(raw_content: str, probability_key: str) -> dict:
@@ -103,12 +125,12 @@ def factcheck_text(text: str) -> dict:
     return _request_json_completion(prompt, "misinformation_probability")
 
 
-def factcheck_image(image_path: str) -> dict:
-    """Analyze an image file for AI generation probability and misinformation in Thai."""
-    with open(image_path, "rb") as f:
-        image_bytes = f.read()
+def factcheck_image_bytes(image_bytes: bytes, mime_type: str | None = None, image_path: str = "") -> dict:
+    """Analyze raw image bytes for AI generation probability and misinformation in Thai."""
+    if not image_bytes:
+        raise ValueError("Image bytes must not be empty.")
 
-    mime_type = _detect_image_mime_type(image_path, image_bytes)
+    resolved_mime = mime_type or _detect_image_mime_type(image_bytes, image_path=image_path)
     base64_image = base64.b64encode(image_bytes).decode("utf-8")
 
     schema = json.dumps({
@@ -128,8 +150,15 @@ def factcheck_image(image_path: str) -> dict:
         {
             "type": "image_url",
             "image_url": {
-                "url": f"data:{mime_type};base64,{base64_image}"
+                "url": f"data:{resolved_mime};base64,{base64_image}"
             },
         },
     ]
     return _request_json_completion(content, "ai_generated_probability")
+
+
+def factcheck_image(image_path: str) -> dict:
+    """Analyze an image file on disk for AI generation probability and misinformation in Thai."""
+    with open(image_path, "rb") as f:
+        image_bytes = f.read()
+    return factcheck_image_bytes(image_bytes, image_path=image_path)

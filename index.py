@@ -1,8 +1,7 @@
 import io
 import json
 import os
-import tempfile
-from ai_module import factcheck_image, factcheck_text
+from ai_module import factcheck_image_bytes, factcheck_text
 from cloudinary import config as cloudinary_config
 from cloudinary.uploader import upload
 from cloudinary.utils import cloudinary_url
@@ -25,6 +24,15 @@ from linebot.v3.webhooks import ImageMessageContent, MessageEvent, TextMessageCo
 from PIL import Image
 
 load_dotenv()
+
+REQUIRED_ENV_VARS = (
+    "LINE_CHANNEL_ACCESS_TOKEN",
+    "LINE_CHANNEL_SECRET",
+    "OPENAI_API_KEY",
+    "CLOUDINARY_CLOUD_NAME",
+    "CLOUDINARY_API_KEY",
+    "CLOUDINARY_API_SECRET",
+)
 
 app = Flask(__name__)
 
@@ -49,6 +57,13 @@ _TEXT_VERDICTS = (
     (0.4, "ควรตรวจสอบข้อมูลเพิ่มเติม", "#F57C00"),
     (0.0, "ข้อมูลนี้มีแนวโน้มน่าเชื่อถือ", "#2E7D32"),
 )
+
+
+def validate_config() -> None:
+    """Validate that all required environment variables are configured."""
+    missing = [name for name in REQUIRED_ENV_VARS if not (os.getenv(name) or "").strip()]
+    if missing:
+        raise RuntimeError(f"Missing required environment variables: {', '.join(missing)}")
 
 
 def _select_verdict(probability: float, tiers) -> tuple[str, str]:
@@ -202,6 +217,20 @@ def _reply_messages(line_bot_api: MessagingApi, reply_token: str, messages: list
     )
 
 
+def _encode_jpeg_bytes(raw_bytes: bytes) -> bytes:
+    """Convert raw image bytes to RGB JPEG bytes in-memory."""
+    with Image.open(io.BytesIO(raw_bytes)) as img:
+        rgb_img = img.convert("RGB") if img.mode != "RGB" else img
+        buffer = io.BytesIO()
+        rgb_img.save(buffer, format="JPEG")
+        return buffer.getvalue()
+
+
+@app.route("/health", methods=["GET"])
+def health():
+    return {"status": "ok"}, 200
+
+
 @app.route("/callback", methods=["POST"])
 def callback():
     signature = request.headers.get("X-Line-Signature")
@@ -242,28 +271,19 @@ def handle_message(event):
 def handle_image_message(event):
     with ApiClient(configuration) as api_client:
         line_bot_api = MessagingApi(api_client)
-        temp_path = None
         try:
             _show_loading_if_user(line_bot_api, event)
 
             blob_api = MessagingApiBlob(api_client)
             msg_content = blob_api.get_message_content(event.message.id)
-
-            with Image.open(io.BytesIO(msg_content)) as img:
-                rgb_img = img.convert("RGB") if img.mode != "RGB" else img
-                with tempfile.NamedTemporaryFile(suffix=".jpg", delete=False) as tmp:
-                    temp_path = tmp.name
-                rgb_img.save(temp_path, format="JPEG")
-
-            with open(temp_path, "rb") as fd:
-                image_bytes = fd.read()
+            image_bytes = _encode_jpeg_bytes(msg_content)
 
             upload(image_bytes, public_id=f"{event.message.id}")
             optimize_url, _ = cloudinary_url(
                 f"{event.message.id}", fetch_format="auto", quality="auto"
             )
 
-            factcheck_result = factcheck_image(temp_path)
+            factcheck_result = factcheck_image_bytes(image_bytes, mime_type="image/jpeg")
             reply = generate_flex_message(factcheck_result, optimize_url)
             _reply_messages(line_bot_api, event.reply_token, [reply])
         except Exception:
@@ -273,10 +293,15 @@ def handle_image_message(event):
                 event.reply_token,
                 [TextMessage(text="ขออภัย ไม่สามารถตรวจสอบรูปภาพนี้ได้ในขณะนี้ กรุณาลองใหม่อีกครั้ง")],
             )
-        finally:
-            if temp_path and os.path.exists(temp_path):
-                os.remove(temp_path)
 
 
 if __name__ == "__main__":
-    app.run(host="0.0.0.0", port=25990)
+    validate_config()
+    host = os.getenv("HOST", "0.0.0.0")
+    port = int(os.getenv("PORT", "25990"))
+    try:
+        from waitress import serve
+
+        serve(app, host=host, port=port)
+    except ImportError:
+        app.run(host=host, port=port)
