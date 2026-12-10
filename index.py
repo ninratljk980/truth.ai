@@ -20,7 +20,7 @@ from linebot.v3.messaging import (
     ShowLoadingAnimationRequest,
     TextMessage,
 )
-from linebot.v3.webhooks import ImageMessageContent, MessageEvent, TextMessageContent
+from linebot.v3.webhooks import ImageMessageContent, MessageEvent, FollowEvent, TextMessageContent
 from PIL import Image
 
 load_dotenv()
@@ -248,6 +248,21 @@ def callback():
 
     return "OK"
 
+@handler.add(FollowEvent)
+def on_follow(event):
+    """Handle the LINE bot being added as a friend."""
+    with ApiClient(configuration) as api_client:
+        line_bot_api = MessagingApi(api_client)
+        try:
+            _reply_messages(
+                line_bot_api,
+                event.reply_token,
+                [
+                    # ฝากทำข้อความให้หน่อย flex message เดี๋ยวส่งไป
+                ],
+            )
+        except Exception:
+            app.logger.exception("Failed to send follow response message.")
 
 @handler.add(MessageEvent, message=TextMessageContent)
 def handle_message(event):
