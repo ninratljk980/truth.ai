@@ -27,7 +27,9 @@ Implemented in `reach_client.py`, this subsystem integrates `Panniantong/Agent-R
 ### 3.1 Public Interfaces / APIs
 - `fetch_url_context(url: str) -> dict | None`: Fetches normalized context for a single `http(s)` URL, returning `{url, channel, title, author, published_at, text, transcript}` (with text/transcript truncated to `MAX_URL_CONTEXT_CHARS = 4000`). Uses a thread-safe bounded in-memory TTL cache (`MAX_CACHE_ENTRIES = 128`) and respects per-channel `RATE_LIMITED` cooldowns.
 - `fetch_urls_context(urls: list[str], max_urls: int = 3) -> list[dict]`: Deduplicates URLs and fetches up to `max_urls` contexts.
-- `clear_cache() -> None`: Clears the in-memory URL context cache and per-channel rate-limit cooldown state.
+- `search_reach(query: str, channel: str = "web", limit: int = 5) -> list[dict]`: Searches a search-capable Agent Reach channel (in-process `run_action(..., "search", ...)` with `agent-reach <channel> search` CLI fallback), normalizing up to `MAX_SEARCH_LIMIT = 10` items with `MAX_SEARCH_ITEM_CHARS = 1500`, bounded TTL search caching, and per-channel `RATE_LIMITED` cooldowns.
+- `search_web(query: str, limit: int = 5) -> list[dict]` and `search_youtube(query: str, limit: int = 3) -> list[dict]`: Convenience search wrappers for `web` (Exa) and `youtube` (`yt-dlp`).
+- `clear_cache() -> None`: Clears the in-memory URL/search caches and per-channel rate-limit cooldown state.
 - Environment toggles:
   - `AGENT_REACH_ENABLED` (default `true`)
   - `AGENT_REACH_TIMEOUT_SECONDS` (default `15.0`)
