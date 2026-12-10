@@ -1,180 +1,215 @@
-import os
 import io
-import base64
 import json
-from ai_module import factcheck_image
-from PIL import Image
+import os
+import tempfile
+from ai_module import factcheck_image, factcheck_text
 from cloudinary import config as cloudinary_config
 from cloudinary.uploader import upload
 from cloudinary.utils import cloudinary_url
 from dotenv import load_dotenv
-from flask import Flask, request, abort
-from linebot.v3 import (
-    WebhookHandler
-)
-from linebot.v3.exceptions import (
-    InvalidSignatureError
-)
+from flask import Flask, abort, request
+from linebot.v3 import WebhookHandler
+from linebot.v3.exceptions import InvalidSignatureError
 from linebot.v3.messaging import (
-    Configuration,
     ApiClient,
+    Configuration,
+    FlexContainer,
+    FlexMessage,
     MessagingApi,
     MessagingApiBlob,
     ReplyMessageRequest,
     ShowLoadingAnimationRequest,
     TextMessage,
-    ImageMessage,
-    FlexMessage,
-    FlexContainer
 )
-from linebot.v3.webhooks import (
-    MessageEvent,
-    TextMessageContent,
-    ImageMessageContent,
-)
+from linebot.v3.webhooks import ImageMessageContent, MessageEvent, TextMessageContent
+from PIL import Image
 
 load_dotenv()
 
 app = Flask(__name__)
 
-configuration = Configuration(access_token=os.getenv('LINE_CHANNEL_ACCESS_TOKEN'))
-handler = WebhookHandler(os.getenv('LINE_CHANNEL_SECRET'))
+configuration = Configuration(access_token=os.getenv("LINE_CHANNEL_ACCESS_TOKEN"))
+handler = WebhookHandler(os.getenv("LINE_CHANNEL_SECRET"))
 
 cloudinary_config(
     cloud_name=os.getenv("CLOUDINARY_CLOUD_NAME"),
     api_key=os.getenv("CLOUDINARY_API_KEY"),
     api_secret=os.getenv("CLOUDINARY_API_SECRET"),
-    secure=True
+    secure=True,
 )
 
-def generate_flex_message(data, image_url):
-    return FlexMessage(
-        alt_text="Flex Message",
-        contents=FlexContainer.from_json(json.dumps({
-            "type": "bubble",
-            "hero": {
-                "type": "image",
-                "url": image_url,
-                "size": "full",
-                "aspectRatio": "20:10",
-                "aspectMode": "cover",
-                "action": {
-                "type": "uri",
-                "uri": "https://line.me/"
-                }
-            },
-            "body": {
-                "type": "box",
-                "layout": "vertical",
-                "contents": [
+_IMAGE_VERDICTS = (
+    (0.7, "ภาพนี้น่าจะเป็นภาพจาก AI", "#D32F2F"),
+    (0.4, "ภาพนี้อาจสร้างด้วย AI", "#F57C00"),
+    (0.0, "ภาพนี้ไม่น่าใช่ภาพจาก AI", "#2E7D32"),
+)
+
+_TEXT_VERDICTS = (
+    (0.7, "ข้อความนี้อาจมีข้อมูลเท็จ", "#D32F2F"),
+    (0.4, "ควรตรวจสอบข้อมูลเพิ่มเติม", "#F57C00"),
+    (0.0, "ข้อมูลนี้มีแนวโน้มน่าเชื่อถือ", "#2E7D32"),
+)
+
+
+def _select_verdict(probability: float, tiers) -> tuple[str, str]:
+    """Return the Thai verdict label and hex color for a probability in [0, 1]."""
+    clamped = max(0.0, min(1.0, float(probability)))
+    for threshold, label, color in tiers:
+        if clamped >= threshold:
+            return label, color
+    return tiers[-1][1], tiers[-1][2]
+
+
+def _make_section(label: str, value: str, bold_value: bool = False) -> list[dict]:
+    """Build a labeled text section for a LINE Flex Message body."""
+    value_block = {
+        "type": "text",
+        "text": value,
+        "contents": [],
+        "size": "lg",
+        "margin": "sm",
+        "wrap": True,
+        "weight": "bold" if bold_value else "regular",
+    }
+    return [
+        {
+            "type": "box",
+            "layout": "baseline",
+            "spacing": "sm",
+            "contents": [
                 {
                     "type": "text",
-                    "text": "ภาพนี้ไม่ใช่ภาพจาก AI", # to do: change text based on probability
+                    "text": label,
+                    "color": "#6b6b6b",
+                    "size": "lg",
+                    "flex": 15,
+                    "wrap": True,
+                    "decoration": "underline",
+                }
+            ],
+        },
+        value_block,
+    ]
+
+
+def _build_flex_message(
+    *,
+    alt_text: str,
+    verdict_text: str,
+    verdict_color: str,
+    probability_label: str,
+    probability_value: float,
+    description_label: str,
+    description: str,
+    clarification: str,
+    image_url: str | None = None,
+) -> FlexMessage:
+    """Build a LINE FlexMessage bubble for image or text fact-check results."""
+    clamped_prob = max(0.0, min(1.0, float(probability_value)))
+    body_contents = [
+        *_make_section(probability_label, f"{round(clamped_prob * 100)}%", bold_value=True),
+        {"type": "separator", "margin": "lg"},
+        *_make_section(description_label, description),
+        {"type": "separator", "margin": "lg"},
+        *_make_section("คำชี้แจง", clarification),
+    ]
+
+    bubble = {
+        "type": "bubble",
+        "body": {
+            "type": "box",
+            "layout": "vertical",
+            "contents": [
+                {
+                    "type": "text",
+                    "text": verdict_text,
+                    "color": verdict_color,
                     "weight": "bold",
                     "size": "xl",
-                    "wrap": True
+                    "wrap": True,
                 },
                 {
                     "type": "box",
                     "layout": "vertical",
                     "margin": "lg",
                     "spacing": "sm",
-                    "contents": [
-                    {
-                        "type": "box",
-                        "layout": "baseline",
-                        "spacing": "sm",
-                        "contents": [
-                        {
-                            "type": "text",
-                            "text": "ความเป็นไปได้ของ AI",
-                            "color": "#6b6b6b",
-                            "size": "lg",
-                            "flex": 15,
-                            "wrap": True,
-                            "decoration": "underline"
-                        }
-                        ]
-                    },
-                    {
-                        "type": "text",
-                        "text": f"{round(data["ai_generated_probability"] * 100)}%",
-                        "contents": [],
-                        "weight": "bold",
-                        "size": "lg",
-                        "margin": "sm",
-                        "wrap": True
-                    },
-                    {
-                        "type": "separator",
-                        "margin": "lg"
-                    },
-                    {
-                        "type": "box",
-                        "layout": "baseline",
-                        "spacing": "sm",
-                        "contents": [
-                        {
-                            "type": "text",
-                            "text": "คำอธิบายภาพ",
-                            "color": "#6b6b6b",
-                            "size": "lg",
-                            "flex": 15,
-                            "decoration": "underline",
-                            "wrap": True
-                        }
-                        ]
-                    },
-                    {
-                        "type": "text",
-                        "text": data["short_description"],
-                        "contents": [],
-                        "size": "lg",
-                        "margin": "sm",
-                        "wrap": True,
-                        "weight": "regular"
-                    },
-                    {
-                        "type": "separator",
-                        "margin": "lg"
-                    },
-                    {
-                        "type": "box",
-                        "layout": "baseline",
-                        "contents": [
-                        {
-                            "type": "text",
-                            "text": "คำชี้แจง",
-                            "contents": [],
-                            "flex": 15,
-                            "wrap": True,
-                            "size": "lg",
-                            "color": "#6b6b6b",
-                            "decoration": "underline"
-                        }
-                        ]
-                    },
-                    {
-                        "type": "text",
-                        "text": data["short_clarification"],
-                        "contents": [],
-                        "margin": "sm",
-                        "size": "lg",
-                        "wrap": True
-                    }
-                    ]
-                }
-                ]
-            }
-        }))
+                    "contents": body_contents,
+                },
+            ],
+        },
+    }
+
+    if image_url:
+        bubble["hero"] = {
+            "type": "image",
+            "url": image_url,
+            "size": "full",
+            "aspectRatio": "20:10",
+            "aspectMode": "cover",
+            "action": {"type": "uri", "uri": image_url},
+        }
+
+    return FlexMessage(
+        alt_text=alt_text,
+        contents=FlexContainer.from_json(json.dumps(bubble)),
     )
 
-@app.route("/callback", methods=['POST'])
+
+def generate_flex_message(data: dict, image_url: str) -> FlexMessage:
+    """Create a FlexMessage summarizing an image AI-detection and fact-check result."""
+    probability = float(data["ai_generated_probability"])
+    verdict_text, verdict_color = _select_verdict(probability, _IMAGE_VERDICTS)
+    return _build_flex_message(
+        alt_text=f"ผลการตรวจสอบภาพ: {verdict_text}",
+        verdict_text=verdict_text,
+        verdict_color=verdict_color,
+        probability_label="ความเป็นไปได้ของ AI",
+        probability_value=probability,
+        description_label="คำอธิบายภาพ",
+        description=data["short_description"],
+        clarification=data["short_clarification"],
+        image_url=image_url,
+    )
+
+
+def generate_text_flex_message(data: dict) -> FlexMessage:
+    """Create a FlexMessage summarizing a text fact-check result."""
+    probability = float(data["misinformation_probability"])
+    verdict_text, verdict_color = _select_verdict(probability, _TEXT_VERDICTS)
+    return _build_flex_message(
+        alt_text=f"ผลการตรวจสอบข้อความ: {verdict_text}",
+        verdict_text=verdict_text,
+        verdict_color=verdict_color,
+        probability_label="ความเป็นไปได้ของข้อมูลเท็จ",
+        probability_value=probability,
+        description_label="สรุปข้อความ",
+        description=data["short_description"],
+        clarification=data["short_clarification"],
+    )
+
+
+def _show_loading_if_user(line_bot_api: MessagingApi, event) -> None:
+    """Display LINE loading animation for 1-on-1 user chats."""
+    user_id = getattr(event.source, "user_id", None)
+    if user_id:
+        line_bot_api.show_loading_animation(ShowLoadingAnimationRequest(chat_id=user_id))
+
+
+def _reply_messages(line_bot_api: MessagingApi, reply_token: str, messages: list) -> None:
+    """Send reply messages via LINE Messaging API."""
+    line_bot_api.reply_message_with_http_info(
+        ReplyMessageRequest(reply_token=reply_token, messages=messages)
+    )
+
+
+@app.route("/callback", methods=["POST"])
 def callback():
-    signature = request.headers['X-Line-Signature']
+    signature = request.headers.get("X-Line-Signature")
+    if not signature:
+        abort(400)
 
     body = request.get_data(as_text=True)
-    app.logger.info("Request body: " + body)
+    app.logger.info("Request body: %s", body)
 
     try:
         handler.handle(body, signature)
@@ -182,51 +217,66 @@ def callback():
         app.logger.info("Invalid signature. Please check your channel access token/channel secret.")
         abort(400)
 
-    return 'OK'
+    return "OK"
 
 
 @handler.add(MessageEvent, message=TextMessageContent)
 def handle_message(event):
     with ApiClient(configuration) as api_client:
-        # test
         line_bot_api = MessagingApi(api_client)
-        line_bot_api.reply_message_with_http_info(
-            ReplyMessageRequest(
-                reply_token=event.reply_token,
-                messages=[ generate_flex_message(event.message.text) ]
+        try:
+            _show_loading_if_user(line_bot_api, event)
+            factcheck_result = factcheck_text(event.message.text)
+            reply = generate_text_flex_message(factcheck_result)
+            _reply_messages(line_bot_api, event.reply_token, [reply])
+        except Exception:
+            app.logger.exception("Failed to process text message %s", getattr(event.message, "id", ""))
+            _reply_messages(
+                line_bot_api,
+                event.reply_token,
+                [TextMessage(text="ขออภัย ไม่สามารถตรวจสอบข้อความนี้ได้ในขณะนี้ กรุณาลองใหม่อีกครั้ง")],
             )
-        )
+
 
 @handler.add(MessageEvent, message=ImageMessageContent)
 def handle_image_message(event):
     with ApiClient(configuration) as api_client:
-        MessagingApi(api_client).show_loading_animation(ShowLoadingAnimationRequest(chat_id=event.source.user_id))
-        
-        api_instanceBlob = MessagingApiBlob(api_client)
-        msg_content = api_instanceBlob.get_message_content(event.message.id)
-        
-        image = Image.open(io.BytesIO(msg_content))
-        image.save(f"{event.message.id}.jpg")
-        with open(f"{event.message.id}.jpg", "rb") as fd:
-            image = fd.read()
-
-        image_url = upload(image, public_id=f"{event.message.id}")["secure_url"]
-        optimize_url, _ = cloudinary_url(f"{event.message.id}", fetch_format="auto", quality="auto")
-        
-        factcheck_result = factcheck_image(f"{event.message.id}.jpg")
-        
-        os.remove(f"{event.message.id}.jpg")
-
-        print(factcheck_result)
-
         line_bot_api = MessagingApi(api_client)
-        line_bot_api.reply_message_with_http_info(
-            ReplyMessageRequest(
-                reply_token=event.reply_token,
-                messages=[ generate_flex_message(factcheck_result, optimize_url) ]
-                    #ImageMessage(original_content_url=image_url, preview_image_url=optimize_url )]
+        temp_path = None
+        try:
+            _show_loading_if_user(line_bot_api, event)
+
+            blob_api = MessagingApiBlob(api_client)
+            msg_content = blob_api.get_message_content(event.message.id)
+
+            with Image.open(io.BytesIO(msg_content)) as img:
+                rgb_img = img.convert("RGB") if img.mode != "RGB" else img
+                with tempfile.NamedTemporaryFile(suffix=".jpg", delete=False) as tmp:
+                    temp_path = tmp.name
+                rgb_img.save(temp_path, format="JPEG")
+
+            with open(temp_path, "rb") as fd:
+                image_bytes = fd.read()
+
+            upload(image_bytes, public_id=f"{event.message.id}")
+            optimize_url, _ = cloudinary_url(
+                f"{event.message.id}", fetch_format="auto", quality="auto"
             )
-        )
+
+            factcheck_result = factcheck_image(temp_path)
+            reply = generate_flex_message(factcheck_result, optimize_url)
+            _reply_messages(line_bot_api, event.reply_token, [reply])
+        except Exception:
+            app.logger.exception("Failed to process image message %s", getattr(event.message, "id", ""))
+            _reply_messages(
+                line_bot_api,
+                event.reply_token,
+                [TextMessage(text="ขออภัย ไม่สามารถตรวจสอบรูปภาพนี้ได้ในขณะนี้ กรุณาลองใหม่อีกครั้ง")],
+            )
+        finally:
+            if temp_path and os.path.exists(temp_path):
+                os.remove(temp_path)
+
 
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=25990)

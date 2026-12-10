@@ -1,75 +1,135 @@
-import os
 import base64
 import json
-import requests
-from urlextract import URLExtract
+import mimetypes
+import os
+import re
 from dotenv import load_dotenv
 from openai import OpenAI
+from urlextract import URLExtract
 
 load_dotenv()
 
-client = OpenAI(
-    api_key=os.getenv("OPENAI_API_KEY"),
-    base_url="https://api.deepseek.com"
-)
+DEEPSEEK_BASE_URL = "https://api.deepseek.com"
+DEFAULT_MODEL = "deepseek-flash"
 
+client = None
 extractor = URLExtract()
 
-def factcheck_text(text): # VERY WIP
-    urls = extractor.find_urls(text)
+_CODE_FENCE_RE = re.compile(r"^```(?:json)?\s*|\s*```$", re.IGNORECASE)
 
-    if len(urls) > 0:
-        for url in urls:
-            response = client.chat.completions.create(
-            model="deepseek-flash",
-            messages=[
-                {
-                    "role": "user",
-                    "content": [
-                        {"type": "text", "text": f"Make a JSON response (no markdowns and do not generate texts outside the structure) with the following structure based on this image. DO NOT leave any fields blank (null). The contents of the fields should be in the Thai language {
-                            json.dumps({
-                                "ai_generated_probability": 0.0,
-                                "short_description": "This is a short description of what is inside this picture. (Required)",
-                                "short_clarification": "This is a short clarification to correct the misinformation if there is any (Required).",
-                            })
-                        }"},
-                        {
-                            "type": "image_url",
-                            "image_url": {
-                                "url": f"data:image/png;base64,{base64_image}"
-                            }
-                        }
-                    ]
-                }
-            ]
-        )
-    return json.loads(response.choices[0].message.content)
 
-def factcheck_image(image_path):
-    with open(image_path, "rb") as f:
-        base64_image = base64.b64encode(f.read()).decode("utf-8")
-    
-    response = client.chat.completions.create(
-        model="deepseek-flash",
-        messages=[
-            {
-                "role": "user",
-                "content": [
-                    {"type": "text", "text": f"Make a JSON response (no markdowns and do not generate texts outside the structure) with the following structure based on this image. DO NOT leave any fields blank (null). The contents of the fields should be in the Thai language {
-                        json.dumps({
-                            "ai_generated_probability": 0.0,
-                            "short_description": "This is a short description of what is inside this picture. (Required)",
-                            "short_clarification": "This is a short clarification to correct the misinformation if there is any (Required).",
-                        })
-                    }"},
-                    {
-                        "type": "image_url",
-                        "image_url": {
-                            "url": f"data:image/png;base64,{base64_image}"
-                        }
-                    }
-                ]
-            }
-        ]
+def _get_client():
+    """Return the configured OpenAI-compatible DeepSeek client."""
+    global client
+    if client is not None:
+        return client
+    api_key = os.getenv("OPENAI_API_KEY")
+    if not api_key:
+        raise RuntimeError("OPENAI_API_KEY environment variable is not set.")
+    client = OpenAI(api_key=api_key, base_url=DEEPSEEK_BASE_URL)
+    return client
+
+
+def _detect_image_mime_type(image_path: str, image_bytes: bytes) -> str:
+    """Detect image MIME type from magic bytes, falling back to file extension."""
+    if image_bytes.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if image_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if image_bytes.startswith((b"GIF87a", b"GIF89a")):
+        return "image/gif"
+    if len(image_bytes) >= 12 and image_bytes[:4] == b"RIFF" and image_bytes[8:12] == b"WEBP":
+        return "image/webp"
+    guessed, _ = mimetypes.guess_type(image_path)
+    return guessed or "image/jpeg"
+
+
+def _parse_factcheck_response(raw_content: str, probability_key: str) -> dict:
+    """Parse and validate a JSON fact-check payload returned by the model."""
+    if not raw_content or not raw_content.strip():
+        raise ValueError("Model returned an empty response.")
+
+    cleaned = _CODE_FENCE_RE.sub("", raw_content.strip())
+    data = json.loads(cleaned)
+    if not isinstance(data, dict):
+        raise ValueError("Model response JSON must be an object.")
+
+    try:
+        probability = float(data.get(probability_key, 0.0))
+    except (TypeError, ValueError):
+        probability = 0.0
+    probability = max(0.0, min(1.0, probability))
+
+    short_description = str(data.get("short_description") or "").strip()
+    short_clarification = str(data.get("short_clarification") or "").strip()
+    if not short_description or not short_clarification:
+        raise ValueError("Model response is missing required description or clarification fields.")
+
+    return {
+        probability_key: probability,
+        "short_description": short_description,
+        "short_clarification": short_clarification,
+    }
+
+
+def _request_json_completion(content, probability_key: str) -> dict:
+    """Send a chat completion request and parse the structured Thai fact-check JSON."""
+    response = _get_client().chat.completions.create(
+        model=DEFAULT_MODEL,
+        messages=[{"role": "user", "content": content}],
     )
-    return json.loads(response.choices[0].message.content)
+    raw_content = response.choices[0].message.content
+    return _parse_factcheck_response(raw_content, probability_key)
+
+
+def factcheck_text(text: str) -> dict:
+    """Analyze Thai/multilingual text (and any embedded URLs) for misinformation."""
+    if not text or not text.strip():
+        raise ValueError("Input text must not be empty.")
+
+    urls = extractor.find_urls(text)
+    schema = json.dumps({
+        "misinformation_probability": 0.0,
+        "short_description": "This is a short summary of the claim or message. (Required)",
+        "short_clarification": "This is a short fact-check clarification in Thai. (Required)",
+    })
+    url_note = f" Extracted URLs: {', '.join(urls)}." if urls else ""
+    prompt = (
+        "Make a JSON response (no markdowns and do not generate texts outside the structure) "
+        "with the following structure based on this text claim. DO NOT leave any fields blank (null). "
+        f"The contents of the fields should be in the Thai language {schema}\n\n"
+        f"Text: {text.strip()}{url_note}"
+    )
+    return _request_json_completion(prompt, "misinformation_probability")
+
+
+def factcheck_image(image_path: str) -> dict:
+    """Analyze an image file for AI generation probability and misinformation in Thai."""
+    with open(image_path, "rb") as f:
+        image_bytes = f.read()
+
+    mime_type = _detect_image_mime_type(image_path, image_bytes)
+    base64_image = base64.b64encode(image_bytes).decode("utf-8")
+
+    schema = json.dumps({
+        "ai_generated_probability": 0.0,
+        "short_description": "This is a short description of what is inside this picture. (Required)",
+        "short_clarification": "This is a short clarification to correct the misinformation if there is any (Required).",
+    })
+    content = [
+        {
+            "type": "text",
+            "text": (
+                "Make a JSON response (no markdowns and do not generate texts outside the structure) "
+                "with the following structure based on this image. DO NOT leave any fields blank (null). "
+                f"The contents of the fields should be in the Thai language {schema}"
+            ),
+        },
+        {
+            "type": "image_url",
+            "image_url": {
+                "url": f"data:{mime_type};base64,{base64_image}"
+            },
+        },
+    ]
+    return _request_json_completion(content, "ai_generated_probability")

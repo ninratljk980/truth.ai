@@ -19,11 +19,14 @@ graph TD
     line_webhook_and_flex_ui["LINE Webhook and Flex UI"]:::sys
     media_hosting_pipeline["Media Hosting Pipeline"]:::sys
     thai_ai_fact_checking_bot["Thai AI Fact-Checking Bot"]:::concept
+    ai_fact_check_engine --- 2026_12_10_critical_bugs_fixed_and_unit_tests_added
     ai_fact_check_engine --- 2026_12_10_initial_project_inspection_and_second_brain_setup
     ai_fact_check_engine --- line_webhook_and_flex_ui
+    line_webhook_and_flex_ui --- 2026_12_10_critical_bugs_fixed_and_unit_tests_added
     line_webhook_and_flex_ui --- 2026_12_10_initial_project_inspection_and_second_brain_setup
     line_webhook_and_flex_ui -->|depends on| ai_fact_check_engine
     line_webhook_and_flex_ui -->|depends on| media_hosting_pipeline
+    media_hosting_pipeline --- 2026_12_10_critical_bugs_fixed_and_unit_tests_added
     media_hosting_pipeline --- 2026_12_10_initial_project_inspection_and_second_brain_setup
     media_hosting_pipeline --- line_webhook_and_flex_ui
     thai_ai_fact_checking_bot --- ai_fact_check_engine
@@ -44,3 +47,4 @@ graph TD
 | Milestone / Progression Log | Status | Date |
 | :--- | :--- | :--- |
 | [[2026-12-10-initial-project-inspection-and-second-brain-setup|Initial Project Inspection and Second Brain Setup]] | `active` | 2026-12-10 |
+| [[2026-12-10-critical-bugs-fixed-and-unit-tests-added|Critical Bugs Fixed and Unit Tests Added]] | `active` | 2026-12-10 |
