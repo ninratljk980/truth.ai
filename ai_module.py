@@ -122,6 +122,8 @@ def _format_url_contexts(contexts: list[dict]) -> str:
             lines.append(f"  Content: {ctx['text']}")
         if ctx.get("transcript"):
             lines.append(f"  Transcript: {ctx['transcript']}")
+        elif ctx.get("channel") == "youtube":
+            lines.append("  Transcript: (unavailable - judge cautiously from metadata only)")
         blocks.append("\n".join(lines))
     return "\n\nFetched link content:\n" + "\n".join(blocks)
 
@@ -144,8 +146,14 @@ def factcheck_text(text: str) -> dict:
     prompt = (
         "Make a JSON response (no markdowns and do not generate texts outside the structure) "
         "with the following structure based on this text claim and any fetched link/video content. "
-        "DO NOT leave any fields blank (null). "
-        f"The contents of the fields should be in the Thai language {schema}\n\n"
+        "DO NOT leave any fields blank (null).\n"
+        "Scoring rules for misinformation_probability (0.0 to 1.0):\n"
+        "- 0.00 to 0.39: Factually accurate, well-supported, or an informational/educational warning or demo with no deceptive claim.\n"
+        "- 0.40 to 0.69: Unverified rumor, vague/ambiguous claim lacking sources or evidence, or a bare link/video whose content or transcript is unavailable (needs further verification; do NOT mark unverified rumors above 0.69 unless directly contradicted by known facts).\n"
+        "- 0.70 to 1.00: Demonstrably false claim, scientifically contradicted, known hoax, or clear financial/impersonation scam.\n"
+        "Language rules: Write short_description and short_clarification in natural, grammatically clean Thai only. "
+        "Do NOT mix stray English words into Thai sentences (only proper nouns or official acronyms such as NASA or WHO are allowed when necessary).\n"
+        f"JSON schema: {schema}\n\n"
         f"Text: {text.strip()}{url_note}{context_block}"
     )
     return _request_json_completion(prompt, "misinformation_probability")
@@ -170,7 +178,9 @@ def factcheck_image_bytes(image_bytes: bytes, mime_type: str | None = None, imag
             "text": (
                 "Make a JSON response (no markdowns and do not generate texts outside the structure) "
                 "with the following structure based on this image. DO NOT leave any fields blank (null). "
-                f"The contents of the fields should be in the Thai language {schema}"
+                "Write short_description and short_clarification in natural, grammatically clean Thai only, "
+                "without mixing stray English words into Thai sentences. "
+                f"JSON schema: {schema}"
             ),
         },
         {

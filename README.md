@@ -43,6 +43,7 @@ Thai-language LINE Messaging API bot for detecting AI-generated images and fact-
    - `AGENT_REACH_ENABLED` (default: `true`)
    - `AGENT_REACH_TIMEOUT_SECONDS` (default: `15.0`)
    - `AGENT_REACH_SUBTITLE_LANGS` (default: `th,th-orig,en,en-orig`)
+   - `AGENT_REACH_CACHE_TTL_SECONDS` (default: `300.0`, `0` disables caching)
 
 ## Running the Server
 
