@@ -5,7 +5,7 @@ Thai-language LINE Messaging API bot for detecting AI-generated images and fact-
 ## Features
 
 - **Image Analysis (`handle_image_message`)**: Downloads images from LINE, converts to JPEG in-memory, hosts via Cloudinary for LINE Flex hero rendering, and evaluates AI-generation probability + Thai clarification via `deepseek-flash`.
-- **Text & URL Fact-Checking (`handle_message`)**: Extracts URLs with `URLExtract` and returns a Thai Flex Message summarizing the claim, misinformation probability, and clarification.
+- **Text & URL Fact-Checking (`handle_message`)**: Extracts URLs with `URLExtract`, enriches YouTube videos (metadata + subtitles) and web links via [Agent Reach](https://github.com/Panniantong/Agent-Reach), and returns a Thai Flex Message summarizing the claim, misinformation probability, and clarification.
 - **Health Probe**: `GET /health` returns `{"status": "ok"}`.
 
 ## Setup
@@ -15,6 +15,13 @@ Thai-language LINE Messaging API bot for detecting AI-generated images and fact-
    ```bash
    python -m venv .venv
    pip install -r requirements.txt
+   ```
+
+   Initialize Agent Reach default channels (optional for standalone CLI fallback, recommended to verify `yt-dlp` / `web` health):
+
+   ```bash
+   agent-reach setup
+   agent-reach doctor --text
    ```
 
 2. Copy `.env.example` to `.env` and fill in your credentials:
@@ -33,6 +40,9 @@ Thai-language LINE Messaging API bot for detecting AI-generated images and fact-
    - `HOST` (default: `0.0.0.0`)
    - `PORT` (default: `25990`)
    - `DEEPSEEK_TIMEOUT_SECONDS` (default: `25.0`)
+   - `AGENT_REACH_ENABLED` (default: `true`)
+   - `AGENT_REACH_TIMEOUT_SECONDS` (default: `15.0`)
+   - `AGENT_REACH_SUBTITLE_LANGS` (default: `th,th-orig,en,en-orig`)
 
 ## Running the Server
 

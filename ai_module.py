@@ -5,6 +5,7 @@ import os
 import re
 from dotenv import load_dotenv
 from openai import OpenAI
+from reach_client import fetch_urls_context
 from urlextract import URLExtract
 
 load_dotenv()
@@ -104,23 +105,48 @@ def _request_json_completion(content, probability_key: str) -> dict:
     return _parse_factcheck_response(raw_content, probability_key)
 
 
+def _format_url_contexts(contexts: list[dict]) -> str:
+    """Format fetched Agent Reach URL metadata and transcripts for prompt injection."""
+    if not contexts:
+        return ""
+    blocks = []
+    for ctx in contexts:
+        lines = [f"- Source ({ctx.get('channel', 'web')}): {ctx.get('url', '')}"]
+        if ctx.get("title"):
+            lines.append(f"  Title: {ctx['title']}")
+        if ctx.get("author"):
+            lines.append(f"  Author: {ctx['author']}")
+        if ctx.get("published_at"):
+            lines.append(f"  Published: {ctx['published_at']}")
+        if ctx.get("text"):
+            lines.append(f"  Content: {ctx['text']}")
+        if ctx.get("transcript"):
+            lines.append(f"  Transcript: {ctx['transcript']}")
+        blocks.append("\n".join(lines))
+    return "\n\nFetched link content:\n" + "\n".join(blocks)
+
+
 def factcheck_text(text: str) -> dict:
-    """Analyze Thai/multilingual text (and any embedded URLs) for misinformation."""
+    """Analyze Thai/multilingual text and linked YouTube/web content for misinformation."""
     if not text or not text.strip():
         raise ValueError("Input text must not be empty.")
 
     urls = extractor.find_urls(text)
+    url_contexts = fetch_urls_context(urls) if urls else []
+
     schema = json.dumps({
         "misinformation_probability": 0.0,
-        "short_description": "This is a short summary of the claim or message. (Required)",
+        "short_description": "This is a short summary of the claim, video, or article. (Required)",
         "short_clarification": "This is a short fact-check clarification in Thai. (Required)",
     })
     url_note = f" Extracted URLs: {', '.join(urls)}." if urls else ""
+    context_block = _format_url_contexts(url_contexts)
     prompt = (
         "Make a JSON response (no markdowns and do not generate texts outside the structure) "
-        "with the following structure based on this text claim. DO NOT leave any fields blank (null). "
+        "with the following structure based on this text claim and any fetched link/video content. "
+        "DO NOT leave any fields blank (null). "
         f"The contents of the fields should be in the Thai language {schema}\n\n"
-        f"Text: {text.strip()}{url_note}"
+        f"Text: {text.strip()}{url_note}{context_block}"
     )
     return _request_json_completion(prompt, "misinformation_probability")
 

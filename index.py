@@ -36,8 +36,8 @@ REQUIRED_ENV_VARS = (
 
 app = Flask(__name__)
 
-configuration = Configuration(access_token=os.getenv("LINE_CHANNEL_ACCESS_TOKEN"))
-handler = WebhookHandler(os.getenv("LINE_CHANNEL_SECRET"))
+configuration = Configuration(access_token=os.getenv("LINE_CHANNEL_ACCESS_TOKEN") or "")
+handler = WebhookHandler(os.getenv("LINE_CHANNEL_SECRET") or "")
 
 cloudinary_config(
     cloud_name=os.getenv("CLOUDINARY_CLOUD_NAME"),
@@ -233,6 +233,10 @@ def health():
 
 @app.route("/callback", methods=["POST"])
 def callback():
+    if not (os.getenv("LINE_CHANNEL_SECRET") or "").strip():
+        app.logger.error("LINE_CHANNEL_SECRET is not configured.")
+        abort(500)
+
     signature = request.headers.get("X-Line-Signature")
     if not signature:
         abort(400)

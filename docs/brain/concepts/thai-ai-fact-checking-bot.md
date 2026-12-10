@@ -6,7 +6,7 @@ status: active
 created: 2026-12-10
 updated: 2026-12-10
 tags: [line-bot, fact-check, thai]
-links: ["[[line-webhook-and-flex-ui]]", "[[media-hosting-pipeline]]", "[[ai-fact-check-engine]]"]
+links: ["[[line-webhook-and-flex-ui]]", "[[media-hosting-pipeline]]", "[[ai-fact-check-engine]]", "[[agent-reach-content-fetcher]]"]
 ---
 # Thai AI Fact-Checking Bot
 

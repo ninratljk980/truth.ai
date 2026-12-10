@@ -87,6 +87,38 @@ def _ensure_stub_dependencies():
                 def get_data(self, as_text=False):
                     return self._data
 
+            class _FakeResponse:
+                def __init__(self, body, status_code=200):
+                    self._body = body
+                    self.status_code = status_code
+
+                def get_data(self, as_text=False):
+                    return self._body if isinstance(self._body, str) else json.dumps(self._body)
+
+                def get_json(self):
+                    return self._body if isinstance(self._body, dict) else json.loads(self._body)
+
+            class _FakeTestClient:
+                def __init__(self, app):
+                    self.app = app
+
+                def get(self, path):
+                    return self._dispatch(path, "", {})
+
+                def post(self, path, data="", headers=None):
+                    return self._dispatch(path, data, headers or {})
+
+                def _dispatch(self, path, data, headers):
+                    flask_mod.request.headers = headers
+                    flask_mod.request._data = data
+                    try:
+                        res = self.app.routes[path]()
+                    except _AbortException as exc:
+                        return _FakeResponse("", exc.code)
+                    if isinstance(res, tuple):
+                        return _FakeResponse(res[0], res[1])
+                    return _FakeResponse(res, 200)
+
             class _FakeFlask:
                 def __init__(self, name):
                     self.name = name
@@ -99,6 +131,9 @@ def _ensure_stub_dependencies():
                         return fn
 
                     return decorator
+
+                def test_client(self):
+                    return _FakeTestClient(self)
 
                 def run(self, *a, **kw):
                     pass
@@ -185,6 +220,7 @@ def _ensure_stub_dependencies():
 
 
 _ensure_stub_dependencies()
+reach_client = importlib.import_module("reach_client")
 ai_module = importlib.import_module("ai_module")
 index = importlib.import_module("index")
 
@@ -193,6 +229,10 @@ def _fake_completion(payload_str: str):
     msg = types.SimpleNamespace(content=payload_str)
     choice = types.SimpleNamespace(message=msg)
     return types.SimpleNamespace(choices=[choice])
+
+
+def _flex_dict(msg) -> dict:
+    return msg.contents.to_dict() if hasattr(msg.contents, "to_dict") else msg.contents
 
 
 class TestAiModule(unittest.TestCase):
@@ -220,11 +260,43 @@ class TestAiModule(unittest.TestCase):
         self.mock_client.chat.completions.create.return_value = _fake_completion(
             '```json\n{"misinformation_probability": 1.5, "short_description": "สรุป", "short_clarification": "ชี้แจง"}\n```'
         )
-        result = ai_module.factcheck_text("ตรวจสอบข่าว https://example.com/a และ https://example.com/b")
+        with patch.object(
+            ai_module,
+            "fetch_urls_context",
+            return_value=[
+                {
+                    "url": "https://youtu.be/abc123",
+                    "channel": "youtube",
+                    "title": "วิดีโอทดสอบ",
+                    "author": "Test Channel",
+                    "published_at": "2026-12-01",
+                    "text": "คำอธิบายวิดีโอ",
+                    "transcript": "เนื้อหาคำบรรยายในคลิป",
+                }
+            ],
+        ) as mock_fetch:
+            result = ai_module.factcheck_text("ตรวจสอบข่าว https://youtu.be/abc123 และ https://example.com/b")
+        mock_fetch.assert_called_once_with(["https://youtu.be/abc123", "https://example.com/b"])
         self.assertEqual(result["misinformation_probability"], 1.0)
         sent_prompt = self.mock_client.chat.completions.create.call_args.kwargs["messages"][0]["content"]
-        self.assertIn("https://example.com/a", sent_prompt)
+        self.assertIn("https://youtu.be/abc123", sent_prompt)
         self.assertIn("https://example.com/b", sent_prompt)
+        self.assertIn("วิดีโอทดสอบ", sent_prompt)
+        self.assertIn("เนื้อหาคำบรรยายในคลิป", sent_prompt)
+
+    def test_factcheck_text_succeeds_when_agent_reach_returns_empty(self):
+        self.mock_client.chat.completions.create.return_value = _fake_completion(
+            json.dumps({
+                "misinformation_probability": 0.3,
+                "short_description": "สรุปข่าว",
+                "short_clarification": "ข้อมูลเบื้องต้น",
+            })
+        )
+        with patch.object(ai_module, "fetch_urls_context", return_value=[]):
+            result = ai_module.factcheck_text("เช็กข่าว https://example.com/offline")
+        self.assertEqual(result["misinformation_probability"], 0.3)
+        sent_prompt = self.mock_client.chat.completions.create.call_args.kwargs["messages"][0]["content"]
+        self.assertNotIn("Fetched link content:", sent_prompt)
 
     def test_factcheck_text_empty_raises(self):
         with self.assertRaises(ValueError):
@@ -300,9 +372,9 @@ class TestIndexApp(unittest.TestCase):
             index.validate_config()
 
     def test_health_endpoint_returns_ok(self):
-        body, status = index.health()
-        self.assertEqual(status, 200)
-        self.assertEqual(body, {"status": "ok"})
+        res = index.app.test_client().get("/health")
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.get_json(), {"status": "ok"})
 
     def test_generate_flex_message_verdict_tiers_and_hero_uri(self):
         cases = [
@@ -319,7 +391,7 @@ class TestIndexApp(unittest.TestCase):
                 },
                 "https://cdn.example.com/photo.jpg",
             )
-            bubble = msg.contents
+            bubble = _flex_dict(msg)
             header = bubble["body"]["contents"][0]
             self.assertEqual(header["text"], expected_text)
             self.assertEqual(header["color"], expected_color)
@@ -333,8 +405,9 @@ class TestIndexApp(unittest.TestCase):
                 "short_clarification": "ชี้แจง",
             }
         )
-        self.assertNotIn("hero", msg.contents)
-        self.assertEqual(msg.contents["body"]["contents"][0]["text"], "ข้อความนี้อาจมีข้อมูลเท็จ")
+        bubble = _flex_dict(msg)
+        self.assertNotIn("hero", bubble)
+        self.assertEqual(bubble["body"]["contents"][0]["text"], "ข้อความนี้อาจมีข้อมูลเท็จ")
 
     def test_handle_message_calls_factcheck_text_and_replies(self):
         event = types.SimpleNamespace(
@@ -358,7 +431,7 @@ class TestIndexApp(unittest.TestCase):
         req = mock_api.reply_message_with_http_info.call_args.args[0]
         self.assertEqual(req.reply_token, "tok-1")
         self.assertEqual(len(req.messages), 1)
-        self.assertEqual(req.messages[0].contents["body"]["contents"][0]["text"], "ข้อมูลนี้มีแนวโน้มน่าเชื่อถือ")
+        self.assertEqual(_flex_dict(req.messages[0])["body"]["contents"][0]["text"], "ข้อมูลนี้มีแนวโน้มน่าเชื่อถือ")
 
     def test_handle_image_message_uses_in_memory_jpeg_and_falls_back_on_error(self):
         event = types.SimpleNamespace(
@@ -409,7 +482,7 @@ class TestIndexApp(unittest.TestCase):
         mock_upload.assert_called_once_with(b"\xff\xd8\xff\xe0in-memory-jpeg", public_id="M2")
         mock_fc.assert_called_once_with(b"\xff\xd8\xff\xe0in-memory-jpeg", mime_type="image/jpeg")
         req = mock_api.reply_message_with_http_info.call_args.args[0]
-        self.assertEqual(req.messages[0].contents["body"]["contents"][0]["text"], "ภาพนี้น่าจะเป็นภาพจาก AI")
+        self.assertEqual(_flex_dict(req.messages[0])["body"]["contents"][0]["text"], "ภาพนี้น่าจะเป็นภาพจาก AI")
 
         with (
             patch.object(index, "MessagingApi", return_value=mock_api),
@@ -425,23 +498,152 @@ class TestIndexApp(unittest.TestCase):
         self.assertIn("ไม่สามารถตรวจสอบรูปภาพนี้ได้", err_req.messages[0].text)
 
     def test_callback_signature_validation_paths(self):
-        index.request.headers = {}
-        with self.assertRaises(Exception) as ctx:
-            index.callback()
-        self.assertEqual(getattr(ctx.exception, "code", None), 400)
+        client = index.app.test_client()
 
-        index.request.headers = {"X-Line-Signature": "bad-sig"}
-        index.request._data = "{}"
-        with patch.object(index.handler, "handle", side_effect=index.InvalidSignatureError()):
-            with self.assertRaises(Exception) as ctx:
-                index.callback()
-            self.assertEqual(getattr(ctx.exception, "code", None), 400)
+        with patch.dict(os.environ, {"LINE_CHANNEL_SECRET": ""}, clear=False):
+            res = client.post("/callback", data="{}", headers={"X-Line-Signature": "sig"})
+        self.assertEqual(res.status_code, 500)
 
-        index.request.headers = {"X-Line-Signature": "valid-sig"}
-        with patch.object(index.handler, "handle") as mock_handle:
-            res = index.callback()
-        mock_handle.assert_called_once_with("{}", "valid-sig")
-        self.assertEqual(res, "OK")
+        with patch.dict(os.environ, {"LINE_CHANNEL_SECRET": "test-secret"}, clear=False):
+            res = client.post("/callback", data="{}", headers={})
+            self.assertEqual(res.status_code, 400)
+
+            with patch.object(index.handler, "handle", side_effect=index.InvalidSignatureError()):
+                res = client.post("/callback", data="{}", headers={"X-Line-Signature": "bad-sig"})
+            self.assertEqual(res.status_code, 400)
+
+            with patch.object(index.handler, "handle") as mock_handle:
+                res = client.post("/callback", data="{}", headers={"X-Line-Signature": "valid-sig"})
+            mock_handle.assert_called_once_with("{}", "valid-sig")
+            self.assertEqual(res.status_code, 200)
+            self.assertEqual(res.get_data(as_text=True), "OK")
+
+
+class TestReachClient(unittest.TestCase):
+    def test_fetch_url_context_disabled_or_non_http_returns_none(self):
+        with patch.dict(os.environ, {"AGENT_REACH_ENABLED": "false"}, clear=False):
+            self.assertIsNone(reach_client.fetch_url_context("https://youtube.com/watch?v=123"))
+        self.assertIsNone(reach_client.fetch_url_context("ftp://example.com/file"))
+
+    def test_fetch_url_context_in_process_youtube_reads_metadata_and_subtitles(self):
+        yt_channel = types.SimpleNamespace(
+            name="youtube",
+            can_handle=lambda url: "youtube.com" in url or "youtu.be" in url,
+        )
+        web_channel = types.SimpleNamespace(
+            name="web",
+            can_handle=lambda url: True,
+        )
+
+        ar_pkg = types.ModuleType("agent_reach")
+        ar_channels = types.ModuleType("agent_reach.channels")
+        ar_channels.get_all_channels = lambda: [yt_channel, web_channel]
+        ar_runtime = types.ModuleType("agent_reach.runtime")
+        ar_dispatch = types.ModuleType("agent_reach.runtime.dispatch")
+        ar_dispatch.find_action = lambda ch, name: object() if name in ("read", "subtitle") else None
+
+        calls = []
+
+        def _fake_run_action(ch, action, params, timeout=15.0):
+            calls.append((ch.name, action, params, timeout))
+            if action == "read":
+                return {
+                    "ok": True,
+                    "channel": "youtube",
+                    "items": [
+                        {
+                            "title": "ข่าวด่วนวันนี้",
+                            "url": params["target"],
+                            "author": "NewsChannel",
+                            "published_at": "2026-12-01",
+                            "text": "รายละเอียดวิดีโอ",
+                        }
+                    ],
+                }
+            return {
+                "ok": True,
+                "channel": "youtube",
+                "items": [{"title": "ข่าวด่วนวันนี้", "text": "คำบรรยายภาษาไทยจากคลิป"}],
+            }
+
+        ar_dispatch.run_action = _fake_run_action
+
+        with patch.dict(
+            sys.modules,
+            {
+                "agent_reach": ar_pkg,
+                "agent_reach.channels": ar_channels,
+                "agent_reach.runtime": ar_runtime,
+                "agent_reach.runtime.dispatch": ar_dispatch,
+            },
+        ), patch.dict(
+            os.environ,
+            {"AGENT_REACH_ENABLED": "true", "AGENT_REACH_TIMEOUT_SECONDS": "9.0", "AGENT_REACH_SUBTITLE_LANGS": "th,en"},
+            clear=False,
+        ):
+            ctx = reach_client.fetch_url_context("https://www.youtube.com/watch?v=dQw4w9WgXcQ")
+
+        self.assertIsNotNone(ctx)
+        self.assertEqual(ctx["channel"], "youtube")
+        self.assertEqual(ctx["title"], "ข่าวด่วนวันนี้")
+        self.assertEqual(ctx["author"], "NewsChannel")
+        self.assertEqual(ctx["text"], "รายละเอียดวิดีโอ")
+        self.assertEqual(ctx["transcript"], "คำบรรยายภาษาไทยจากคลิป")
+        self.assertEqual(calls[0][1], "read")
+        self.assertEqual(calls[1][1], "subtitle")
+        self.assertEqual(calls[1][2]["lang"], "th,en")
+
+    def test_fetch_url_context_cli_fallback_and_truncation(self):
+        long_body = "ก" * (reach_client.MAX_URL_CONTEXT_CHARS + 50)
+        cli_proc = types.SimpleNamespace(
+            stdout=json.dumps({
+                "ok": True,
+                "channel": "web",
+                "items": [{"title": "บทความ", "url": "https://example.com/news", "text": long_body}],
+            })
+        )
+        with (
+            patch.object(reach_client, "_run_in_process_read", return_value=None),
+            patch.object(reach_client.shutil, "which", return_value="/usr/local/bin/agent-reach"),
+            patch.object(reach_client.subprocess, "run", return_value=cli_proc) as mock_run,
+        ):
+            ctx = reach_client.fetch_url_context("https://example.com/news")
+
+        self.assertIsNotNone(ctx)
+        self.assertEqual(ctx["channel"], "web")
+        self.assertEqual(ctx["title"], "บทความ")
+        self.assertTrue(ctx["text"].endswith("..."))
+        self.assertEqual(len(ctx["text"]), reach_client.MAX_URL_CONTEXT_CHARS + 3)
+        self.assertEqual(mock_run.call_args.args[0][1], "read")
+
+    def test_fetch_urls_context_deduplicates_caps_and_handles_cli_errors(self):
+        with patch.object(
+            reach_client,
+            "fetch_url_context",
+            side_effect=[
+                {"url": "https://a.com", "channel": "web", "title": "A", "author": "", "published_at": "", "text": "x", "transcript": ""},
+                None,
+                {"url": "https://c.com", "channel": "web", "title": "C", "author": "", "published_at": "", "text": "z", "transcript": ""},
+            ],
+        ) as mock_single:
+            items = reach_client.fetch_urls_context(
+                ["https://a.com", "https://a.com", "https://b.com", "https://c.com", "https://d.com"],
+                max_urls=2,
+            )
+        self.assertEqual([i["url"] for i in items], ["https://a.com", "https://c.com"])
+        self.assertEqual(mock_single.call_count, 3)
+
+        with (
+            patch.object(reach_client, "_run_in_process_read", return_value=None),
+            patch.object(reach_client.shutil, "which", return_value="/usr/local/bin/agent-reach"),
+            patch.object(reach_client.subprocess, "run", side_effect=OSError("boom")),
+        ):
+            self.assertIsNone(reach_client.fetch_url_context("https://example.com/fail"))
+
+    def test_invalid_timeout_env_raises(self):
+        with patch.dict(os.environ, {"AGENT_REACH_TIMEOUT_SECONDS": "-1"}, clear=False):
+            with self.assertRaises(ValueError):
+                reach_client._get_timeout_seconds()
 
 
 if __name__ == "__main__":
