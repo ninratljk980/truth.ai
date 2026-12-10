@@ -267,7 +267,7 @@ def on_follow(event):
                             "type": "bubble",
                             "hero": {
                                 "type": "image",
-                                "url": "https://user71265.na.imgto.link/public/20261209/ae8cfda5bf95ea680b508f24-aibanner.avif",
+                                "url": "https://drive.google.com/file/d/1g4oMKfNlwHsSFOFeWIFq10n3U34O-2x7/preview",
                                 "size": "full",
                                 "aspectRatio": "16:9",
                                 "aspectMode": "cover",
@@ -338,7 +338,7 @@ def on_follow(event):
                                     },
                                     {
                                         "type": "text",
-                                        "text": "ส่งภาพในช่องแชต และเราจะบอกคุณว่าภาพนั้นเป็นภาพจาก AI หรือไม่",
+                                        "text": "ส่งภาพ ข้อความ หรือลิงค์ในช่องแชต และเราจะบอกคุณว่าภาพนั้นเป็นภาพจาก AI หรือไม่",
                                         "contents": [],
                                         "wrap": True,
                                         "size": "lg"
