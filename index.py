@@ -262,7 +262,7 @@ def on_follow(event):
                 event.reply_token,
                 [
                     FlexMessage(
-                        alt_text="Flex Message",
+                        alt_text="ยินดีต้อนรับสู่... แมวดูAI ตัวช่วยตรวจจับภาพ AI ของคุณ!",
                         contents=FlexContainer.from_json(json.dumps({
                             "type": "bubble",
                             "hero": {
@@ -289,7 +289,7 @@ def on_follow(event):
                                 },
                                 {
                                     "type": "text",
-                                    "text": "แมวดู AI",
+                                    "text": "แมวดูAI",
                                     "contents": [],
                                     "size": "xxl",
                                     "weight": "bold",
