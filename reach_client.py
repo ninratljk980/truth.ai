@@ -14,13 +14,18 @@ DEFAULT_REACH_TIMEOUT_SECONDS = 15.0
 DEFAULT_SUBTITLE_LANGS = "th,th-orig,en,en-orig"
 DEFAULT_CACHE_TTL_SECONDS = 300.0
 DEFAULT_RATE_LIMIT_COOLDOWN_SECONDS = 60.0
+DEFAULT_SEARCH_LIMIT = 5
+MAX_SEARCH_LIMIT = 10
 MAX_CACHE_ENTRIES = 128
 MAX_URLS_PER_MESSAGE = 3
 MAX_URL_CONTEXT_CHARS = 4000
+MAX_SEARCH_ITEM_CHARS = 1500
 
 _RETRY_AFTER_RE = re.compile(r"(\d+)\s*seconds?", re.IGNORECASE)
+_CHANNEL_NAME_RE = re.compile(r"^[a-z0-9_-]+$")
 _STATE_LOCK = threading.Lock()
 _URL_CACHE: dict[str, tuple[float, dict]] = {}
+_SEARCH_CACHE: dict[tuple[str, str, int], tuple[float, list[dict]]] = {}
 _CHANNEL_COOLDOWN_UNTIL: dict[str, float] = {}
 
 
@@ -64,9 +69,10 @@ def _get_cache_ttl_seconds() -> float:
 
 
 def clear_cache() -> None:
-    """Clear in-memory URL context cache and per-channel rate-limit cooldowns."""
+    """Clear in-memory URL/search caches and per-channel rate-limit cooldowns."""
     with _STATE_LOCK:
         _URL_CACHE.clear()
+        _SEARCH_CACHE.clear()
         _CHANNEL_COOLDOWN_UNTIL.clear()
 
 
@@ -125,36 +131,58 @@ def _record_rate_limit(channel: str, error_obj: object) -> None:
     logger.warning("Pausing Agent Reach channel %r for %.0fs due to RATE_LIMITED.", channel, cooldown)
 
 
-def _get_cached_context(url: str) -> Optional[dict]:
-    """Return a cached context copy for `url` if present and unexpired."""
+def _cache_get(cache: dict, key):
+    """Return a cached value for `key` if present and unexpired, else None."""
     if _get_cache_ttl_seconds() <= 0:
         return None
     now = time.monotonic()
     with _STATE_LOCK:
-        entry = _URL_CACHE.get(url)
+        entry = cache.get(key)
         if entry is None:
             return None
-        expires_at, ctx = entry
+        expires_at, value = entry
         if now >= expires_at:
-            _URL_CACHE.pop(url, None)
+            cache.pop(key, None)
             return None
-        return dict(ctx)
+        return value
 
 
-def _set_cached_context(url: str, ctx: dict) -> None:
-    """Cache a normalized URL context in memory with bounded capacity."""
+def _cache_set(cache: dict, key, value) -> None:
+    """Store `value` in a bounded TTL cache."""
     ttl = _get_cache_ttl_seconds()
     if ttl <= 0:
         return
     now = time.monotonic()
     with _STATE_LOCK:
-        expired = [key for key, (exp, _) in _URL_CACHE.items() if now >= exp]
-        for key in expired:
-            _URL_CACHE.pop(key, None)
-        if len(_URL_CACHE) >= MAX_CACHE_ENTRIES and url not in _URL_CACHE:
-            oldest_key = min(_URL_CACHE, key=lambda key: _URL_CACHE[key][0])
-            _URL_CACHE.pop(oldest_key, None)
-        _URL_CACHE[url] = (now + ttl, dict(ctx))
+        expired = [k for k, (exp, _) in cache.items() if now >= exp]
+        for k in expired:
+            cache.pop(k, None)
+        if len(cache) >= MAX_CACHE_ENTRIES and key not in cache:
+            oldest_key = min(cache, key=lambda k: cache[k][0])
+            cache.pop(oldest_key, None)
+        cache[key] = (now + ttl, value)
+
+
+def _get_cached_context(url: str) -> Optional[dict]:
+    """Return a cached context copy for `url` if present and unexpired."""
+    ctx = _cache_get(_URL_CACHE, url)
+    return dict(ctx) if ctx is not None else None
+
+
+def _set_cached_context(url: str, ctx: dict) -> None:
+    """Cache a normalized URL context in memory with bounded capacity."""
+    _cache_set(_URL_CACHE, url, dict(ctx))
+
+
+def _get_cached_search(channel: str, query: str, limit: int) -> Optional[list[dict]]:
+    """Return a cached search results copy if present and unexpired."""
+    items = _cache_get(_SEARCH_CACHE, (channel, query.lower(), limit))
+    return [dict(item) for item in items] if items is not None else None
+
+
+def _set_cached_search(channel: str, query: str, limit: int, items: list[dict]) -> None:
+    """Cache normalized search results in memory with bounded capacity."""
+    _cache_set(_SEARCH_CACHE, (channel, query.lower(), limit), [dict(item) for item in items])
 
 
 def _run_in_process_read(url: str, timeout: float) -> Optional[dict]:
@@ -188,6 +216,21 @@ def _run_in_process_read(url: str, timeout: float) -> Optional[dict]:
             elif sub_env and not sub_env.get("ok"):
                 _record_rate_limit(sub_env.get("channel") or "youtube", sub_env.get("error"))
     return envelope
+
+
+def _run_in_process_search(query: str, channel: str, limit: int, timeout: float) -> Optional[dict]:
+    """Invoke an Agent Reach channel's `search` action directly if installed."""
+    try:
+        from agent_reach.channels import get_all_channels
+        from agent_reach.runtime.dispatch import find_action, run_action
+    except ImportError:
+        return None
+
+    channels = get_all_channels()
+    target = next((ch for ch in channels if ch.name == channel and find_action(ch, "search")), None)
+    if target is None:
+        return None
+    return run_action(target, "search", {"query": query, "limit": limit}, timeout=timeout)
 
 
 def _run_cli_json(args: list[str], timeout: float) -> Optional[dict]:
@@ -235,6 +278,17 @@ def _run_cli_read(url: str, timeout: float) -> Optional[dict]:
             elif sub_env and not sub_env.get("ok"):
                 _record_rate_limit(sub_env.get("channel") or "youtube", sub_env.get("error"))
     return envelope
+
+
+def _run_cli_search(query: str, channel: str, limit: int, timeout: float) -> Optional[dict]:
+    """Invoke Agent Reach CLI (`agent-reach <channel> search <query>`) as fallback."""
+    safe_query = query.lstrip("-").strip() if query.startswith("-") else query
+    if not safe_query:
+        return None
+    return _run_cli_json(
+        [channel, "search", safe_query, "--limit", str(limit), "--timeout", str(timeout)],
+        timeout,
+    )
 
 
 def _format_envelope(url: str, envelope: Optional[dict]) -> Optional[dict]:
@@ -318,3 +372,87 @@ def fetch_urls_context(urls: list[str], max_urls: int = MAX_URLS_PER_MESSAGE) ->
         if len(results) >= max_urls:
             break
     return results
+
+
+def _format_search_items(channel: str, envelope: Optional[dict], limit: int) -> list[dict]:
+    """Normalize an Agent Reach search response envelope into compact result items."""
+    if not envelope or not envelope.get("ok"):
+        if envelope and envelope.get("error"):
+            _record_rate_limit(envelope.get("channel") or channel, envelope["error"])
+            logger.info("Agent Reach search failed on %r: %s", channel, envelope["error"])
+        return []
+
+    resolved_channel = envelope.get("channel") or channel
+    results: list[dict] = []
+    for raw_item in envelope.get("items") or []:
+        if not isinstance(raw_item, dict):
+            continue
+        title = (raw_item.get("title") or "").strip()
+        url = (raw_item.get("url") or "").strip()
+        author = (raw_item.get("author") or "").strip()
+        published_at = (raw_item.get("published_at") or "").strip()
+        body_text = (raw_item.get("text") or "").strip()
+        if not any((title, url, body_text)):
+            continue
+        results.append(
+            {
+                "channel": resolved_channel,
+                "title": title,
+                "url": url,
+                "author": author,
+                "published_at": published_at,
+                "text": _truncate(body_text, MAX_SEARCH_ITEM_CHARS) if body_text else "",
+            }
+        )
+        if len(results) >= limit:
+            break
+    return results
+
+
+def search_reach(query: str, channel: str = "web", limit: int = DEFAULT_SEARCH_LIMIT) -> list[dict]:
+    """Search an Agent Reach channel (e.g. `web` or `youtube`) for fact-checking evidence."""
+    cleaned_query = (query or "").strip()
+    cleaned_channel = (channel or "web").strip().lower()
+    if not is_enabled() or not cleaned_query or not _CHANNEL_NAME_RE.fullmatch(cleaned_channel):
+        return []
+
+    try:
+        resolved_limit = max(1, min(MAX_SEARCH_LIMIT, int(limit)))
+    except (TypeError, ValueError):
+        resolved_limit = DEFAULT_SEARCH_LIMIT
+
+    cached = _get_cached_search(cleaned_channel, cleaned_query, resolved_limit)
+    if cached is not None:
+        return cached
+
+    if _is_channel_in_cooldown(cleaned_channel):
+        logger.info(
+            "Skipping Agent Reach search for %r because channel %r is in cooldown.",
+            cleaned_query,
+            cleaned_channel,
+        )
+        return []
+
+    timeout = _get_timeout_seconds()
+    try:
+        envelope = _run_in_process_search(cleaned_query, cleaned_channel, resolved_limit, timeout)
+        if envelope is None:
+            envelope = _run_cli_search(cleaned_query, cleaned_channel, resolved_limit, timeout)
+    except Exception as exc:
+        logger.warning("Agent Reach search failed on %r for %r: %s", cleaned_channel, cleaned_query, exc)
+        return []
+
+    items = _format_search_items(cleaned_channel, envelope, resolved_limit)
+    if items:
+        _set_cached_search(cleaned_channel, cleaned_query, resolved_limit, items)
+    return items
+
+
+def search_web(query: str, limit: int = DEFAULT_SEARCH_LIMIT) -> list[dict]:
+    """Search the web via Agent Reach (`web` channel) for fact-checking sources."""
+    return search_reach(query, channel="web", limit=limit)
+
+
+def search_youtube(query: str, limit: int = 3) -> list[dict]:
+    """Search YouTube via Agent Reach (`youtube` channel) for relevant videos."""
+    return search_reach(query, channel="youtube", limit=limit)

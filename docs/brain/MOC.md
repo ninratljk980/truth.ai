@@ -60,6 +60,7 @@ graph TD
 | :--- | :--- | :--- |
 | [[2026-12-10-reliability-config-validation-wsgi-and-expanded-tests|Reliability, Config Validation, WSGI, and Expanded Tests]] | `active` | 2026-12-10 |
 | [[2026-12-10-reach-cache-cooldown-and-prompt-calibration|Reach Cache, Cooldowns, and Fact-Check Prompt Calibration]] | `active` | 2026-12-10 |
+| [[2026-12-10-factcheck-search-tools|On-Demand Web and YouTube Search Tools for Fact-Checking]] | `active` | 2026-12-10 |
 | [[2026-12-10-initial-project-inspection-and-second-brain-setup|Initial Project Inspection and Second Brain Setup]] | `active` | 2026-12-10 |
 | [[2026-12-10-critical-bugs-fixed-and-unit-tests-added|Critical Bugs Fixed and Unit Tests Added]] | `active` | 2026-12-10 |
 | [[2026-12-10-agent-reach-youtube-and-link-enrichment|Agent Reach YouTube and Link Enrichment]] | `active` | 2026-12-10 |

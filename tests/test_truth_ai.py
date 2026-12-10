@@ -234,10 +234,19 @@ ai_module = importlib.import_module("ai_module")
 index = importlib.import_module("index")
 
 
-def _fake_completion(payload_str: str):
-    msg = types.SimpleNamespace(content=payload_str)
+def _fake_completion(payload_str: str, tool_calls=None, reasoning_content=None):
+    msg = types.SimpleNamespace(content=payload_str, tool_calls=tool_calls, reasoning_content=reasoning_content)
     choice = types.SimpleNamespace(message=msg)
     return types.SimpleNamespace(choices=[choice])
+
+
+def _fake_tool_call(tc_id: str, name: str, arguments: dict | str):
+    raw_args = arguments if isinstance(arguments, str) else json.dumps(arguments, ensure_ascii=False)
+    return types.SimpleNamespace(
+        id=tc_id,
+        type="function",
+        function=types.SimpleNamespace(name=name, arguments=raw_args),
+    )
 
 
 def _flex_dict(msg) -> dict:
@@ -384,6 +393,126 @@ class TestAiModule(unittest.TestCase):
         with patch.dict(os.environ, {"DEEPSEEK_TIMEOUT_SECONDS": "abc"}, clear=False):
             with self.assertRaises(ValueError):
                 ai_module._get_timeout_seconds()
+
+    def test_factcheck_text_executes_search_and_read_tool_calls(self):
+        self.mock_client.chat.completions.create.side_effect = [
+            _fake_completion(
+                "",
+                tool_calls=[
+                    _fake_tool_call("call_1", "search_web", {"query": "WHO lemon cancer", "limit": 2}),
+                    _fake_tool_call("call_2", "read_url", {"url": "https://example.com/factcheck"}),
+                ],
+                reasoning_content="need to verify claim",
+            ),
+            _fake_completion(
+                json.dumps({
+                    "misinformation_probability": 0.9,
+                    "short_description": "ข่าวอ้างน้ำมะนาวรักษามะเร็ง",
+                    "short_clarification": "ไม่เป็นความจริง ไม่มีหลักฐานทางการแพทย์รองรับ",
+                })
+            ),
+        ]
+
+        with (
+            patch.object(
+                ai_module,
+                "search_web",
+                return_value=[{"channel": "web", "title": "Fact Check", "url": "https://example.com/factcheck", "author": "", "published_at": "", "text": "No evidence."}],
+            ) as mock_search,
+            patch.object(
+                ai_module,
+                "fetch_url_context",
+                return_value={"url": "https://example.com/factcheck", "channel": "web", "title": "Fact Check", "author": "", "published_at": "", "text": "Full article", "transcript": ""},
+            ) as mock_read,
+        ):
+            result, urls = ai_module.factcheck_text("น้ำมะนาวรักษามะเร็งได้จริงไหม")
+
+        mock_search.assert_called_once_with("WHO lemon cancer", limit=2)
+        mock_read.assert_called_once_with("https://example.com/factcheck")
+        self.assertIsNone(urls)
+        self.assertEqual(result["misinformation_probability"], 0.9)
+        self.assertEqual(self.mock_client.chat.completions.create.call_count, 2)
+        second_call_msgs = self.mock_client.chat.completions.create.call_args_list[1].kwargs["messages"]
+        self.assertEqual(second_call_msgs[1]["role"], "assistant")
+        self.assertEqual(second_call_msgs[1]["reasoning_content"], "need to verify claim")
+        self.assertEqual(second_call_msgs[2]["role"], "tool")
+        self.assertEqual(second_call_msgs[2]["tool_call_id"], "call_1")
+        self.assertTrue(json.loads(second_call_msgs[2]["content"])["ok"])
+        self.assertEqual(second_call_msgs[3]["tool_call_id"], "call_2")
+        self.assertTrue(json.loads(second_call_msgs[3]["content"])["ok"])
+
+    def test_factcheck_image_can_trigger_youtube_search_tool(self):
+        self.mock_client.chat.completions.create.side_effect = [
+            _fake_completion(
+                "",
+                tool_calls=[_fake_tool_call("yt_1", "search_youtube", {"query": "clip claim", "limit": 1})],
+            ),
+            _fake_completion(
+                json.dumps({
+                    "ai_generated_probability": 0.15,
+                    "short_description": "ภาพหน้าจอข่าวลือ",
+                    "short_clarification": "ข้อมูลในภาพไม่ตรงกับข้อเท็จจริง",
+                })
+            ),
+        ]
+
+        with patch.object(
+            ai_module,
+            "search_youtube",
+            return_value=[{"channel": "youtube", "title": "Debunk", "url": "https://youtube.com/watch?v=1", "author": "Chan", "published_at": "", "text": "Debunked"}],
+        ) as mock_yt:
+            result = ai_module.factcheck_image_bytes(b"\x89PNG\r\n\x1a\nfake-png")
+
+        mock_yt.assert_called_once_with("clip claim", limit=1)
+        self.assertEqual(result["ai_generated_probability"], 0.15)
+        self.assertEqual(self.mock_client.chat.completions.create.call_count, 2)
+
+    def test_factcheck_tool_loop_enforces_max_rounds_and_handles_bad_tool_calls(self):
+        self.mock_client.chat.completions.create.side_effect = [
+            _fake_completion(
+                "",
+                tool_calls=[
+                    _fake_tool_call("bad_json", "search_web", "{not-json"),
+                    _fake_tool_call("unknown", "nope_tool", {}),
+                ],
+            ),
+            _fake_completion(
+                json.dumps({
+                    "misinformation_probability": 0.5,
+                    "short_description": "ข้ออ้างรอตรวจสอบ",
+                    "short_clarification": "ยังไม่พบหลักฐานยืนยันชัดเจน",
+                })
+            ),
+        ]
+
+        with patch.dict(os.environ, {"FACTCHECK_MAX_TOOL_ROUNDS": "1"}, clear=False):
+            result, _ = ai_module.factcheck_text("ข่าวลือที่ยังไม่มีแหล่งอ้างอิง")
+
+        self.assertEqual(result["misinformation_probability"], 0.5)
+        self.assertEqual(self.mock_client.chat.completions.create.call_count, 2)
+        first_kwargs = self.mock_client.chat.completions.create.call_args_list[0].kwargs
+        second_kwargs = self.mock_client.chat.completions.create.call_args_list[1].kwargs
+        self.assertIn("tools", first_kwargs)
+        self.assertNotIn("tools", second_kwargs)
+        self.assertEqual(second_kwargs["messages"][-1]["role"], "user")
+        self.assertFalse(json.loads(second_kwargs["messages"][2]["content"])["ok"])
+        self.assertFalse(json.loads(second_kwargs["messages"][3]["content"])["ok"])
+
+    def test_search_tools_disabled_omits_tools_and_validates_rounds_env(self):
+        self.mock_client.chat.completions.create.return_value = _fake_completion(
+            json.dumps({
+                "misinformation_probability": 0.2,
+                "short_description": "สรุป",
+                "short_clarification": "ชี้แจง",
+            })
+        )
+        with patch.dict(os.environ, {"FACTCHECK_SEARCH_ENABLED": "false"}, clear=False):
+            ai_module.factcheck_text("ทดสอบข้อความ")
+        self.assertNotIn("tools", self.mock_client.chat.completions.create.call_args.kwargs)
+
+        with patch.dict(os.environ, {"FACTCHECK_MAX_TOOL_ROUNDS": "-1"}, clear=False):
+            with self.assertRaises(ValueError):
+                ai_module._get_max_tool_rounds()
 
 
 class TestIndexApp(unittest.TestCase):
@@ -745,6 +874,90 @@ class TestReachClient(unittest.TestCase):
         self.assertEqual(mock_read.call_count, 2)
         self.assertIsNotNone(web_ctx)
         self.assertEqual(web_ctx["title"], "Web Article")
+
+    def test_search_web_in_process_normalizes_truncates_and_caches(self):
+        web_ch = types.SimpleNamespace(name="web")
+        ar_pkg = types.ModuleType("agent_reach")
+        ar_channels = types.ModuleType("agent_reach.channels")
+        ar_channels.get_all_channels = lambda: [web_ch]
+        ar_runtime = types.ModuleType("agent_reach.runtime")
+        ar_dispatch = types.ModuleType("agent_reach.runtime.dispatch")
+        ar_dispatch.find_action = lambda ch, action: object() if action == "search" else None
+
+        long_snippet = "A" * (reach_client.MAX_SEARCH_ITEM_CHARS + 40)
+        calls = []
+
+        def _fake_run_action(ch, action, params, timeout=15.0):
+            calls.append((ch.name, action, params, timeout))
+            return {
+                "ok": True,
+                "channel": "web",
+                "items": [
+                    {
+                        "title": "Fact Check Result",
+                        "url": "https://example.com/fc",
+                        "author": "Reporter",
+                        "published_at": "2026-12-01",
+                        "text": long_snippet,
+                    }
+                ],
+            }
+
+        ar_dispatch.run_action = _fake_run_action
+
+        with patch.dict(
+            sys.modules,
+            {
+                "agent_reach": ar_pkg,
+                "agent_reach.channels": ar_channels,
+                "agent_reach.runtime": ar_runtime,
+                "agent_reach.runtime.dispatch": ar_dispatch,
+            },
+        ):
+            first = reach_client.search_web("Lemon Cure Claim", limit=3)
+            second = reach_client.search_web("lemon cure claim", limit=3)
+
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0][:3], ("web", "search", {"query": "Lemon Cure Claim", "limit": 3}))
+        self.assertEqual(len(first), 1)
+        self.assertEqual(first[0]["title"], "Fact Check Result")
+        self.assertTrue(first[0]["text"].endswith("..."))
+        self.assertEqual(len(first[0]["text"]), reach_client.MAX_SEARCH_ITEM_CHARS + 3)
+        self.assertEqual(first, second)
+        self.assertIsNot(first[0], second[0])
+
+    def test_search_reach_cli_fallback_disabled_and_rate_limit_cooldown(self):
+        with patch.dict(os.environ, {"AGENT_REACH_ENABLED": "false"}, clear=False):
+            self.assertEqual(reach_client.search_web("test"), [])
+        self.assertEqual(reach_client.search_web("   "), [])
+
+        cli_proc = types.SimpleNamespace(
+            stdout=json.dumps({
+                "ok": True,
+                "channel": "youtube",
+                "items": [{"title": "YT Video", "url": "https://youtube.com/watch?v=1", "text": "Desc"}],
+            })
+        )
+        with (
+            patch.object(reach_client, "_run_in_process_search", return_value=None),
+            patch.object(reach_client.shutil, "which", return_value="/usr/local/bin/agent-reach"),
+            patch.object(reach_client.subprocess, "run", return_value=cli_proc) as mock_run,
+        ):
+            yt_items = reach_client.search_youtube("thai news", limit=2)
+
+        self.assertEqual(len(yt_items), 1)
+        self.assertEqual(yt_items[0]["channel"], "youtube")
+        self.assertEqual(mock_run.call_args.args[0][1:4], ["youtube", "search", "thai news"])
+
+        rate_limit_env = {
+            "ok": False,
+            "channel": "web",
+            "error": {"code": "RATE_LIMITED", "retry_after_seconds": 90},
+        }
+        with patch.object(reach_client, "_run_in_process_search", return_value=rate_limit_env) as mock_in_proc:
+            self.assertEqual(reach_client.search_web("first query"), [])
+            self.assertEqual(reach_client.search_web("second query"), [])
+        self.assertEqual(mock_in_proc.call_count, 1)
 
 
 if __name__ == "__main__":

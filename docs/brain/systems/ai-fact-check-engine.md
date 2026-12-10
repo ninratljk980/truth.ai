@@ -35,7 +35,7 @@ Implemented in `ai_module.py`, this subsystem wraps the OpenAI Python SDK config
     - `short_description` (`str`, Thai)
     - `short_clarification` (`str`, Thai)
 - `factcheck_image(image_path: str) -> dict`: Reads an image file from disk and delegates to `factcheck_image_bytes`.
-- `factcheck_text(text: str) -> dict`:
+- `factcheck_text(text: str) -> tuple[dict, list[str] | None]`:
   - Validates non-empty input, extracts URLs via `URLExtract().find_urls(text)`, enriches up to 3 URLs via [[agent-reach-content-fetcher]] (`fetch_urls_context`), and sends a calibrated text + link/video fact-check prompt (`model="deepseek-flash"`):
     - `0.00–0.39`: Factually accurate, well-supported, or non-deceptive demo/educational warning.
     - `0.40–0.69`: Unverified rumor, ambiguous claim lacking sources, or bare link/video with unavailable transcript/content.
@@ -46,12 +46,14 @@ Implemented in `ai_module.py`, this subsystem wraps the OpenAI Python SDK config
     - `short_description` (`str`, Thai)
     - `short_clarification` (`str`, Thai)
 - `_format_url_contexts(contexts: list[dict]) -> str`: Formats fetched URL metadata and YouTube transcripts into the DeepSeek prompt, explicitly marking YouTube entries without captions as `Transcript: (unavailable - judge cautiously from metadata only)`.
+- `_request_json_completion(content, probability_key: str) -> dict`: Runs DeepSeek chat completions with optional OpenAI-compatible function-calling tools (`search_web`, `search_youtube`, `read_url` from [[agent-reach-content-fetcher]]) for up to `FACTCHECK_MAX_TOOL_ROUNDS` (default `3`, capped at `4` calls/round) before finalizing JSON when `FACTCHECK_SEARCH_ENABLED` and `AGENT_REACH_ENABLED` are active.
 - `_parse_factcheck_response(raw_content: str, probability_key: str) -> dict`: Strips optional markdown code fences, parses JSON, clamps probability, and enforces non-empty description/clarification fields.
 - `_get_client()` / `_get_timeout_seconds()`: Lazily initializes `OpenAI(api_key=..., base_url="https://api.deepseek.com", timeout=...)` using `OPENAI_API_KEY` and `DEEPSEEK_TIMEOUT_SECONDS` (default `25.0`).
 
 ### 3.2 Internal Data Flow
-1. `factcheck_image` / `factcheck_text` builds prompt (and `image_url` data URI for images) and calls `_request_json_completion`.
-2. `_parse_factcheck_response` cleans, validates, and returns the structured Thai dict to [[line-webhook-and-flex-ui]].
+1. `factcheck_image_bytes` / `factcheck_text` builds prompt (and `image_url` data URI for images) and calls `_request_json_completion`.
+2. When the model emits `tool_calls`, `_execute_tool_call` runs `search_web`, `search_youtube`, or `read_url` and feeds `role: "tool"` JSON responses back until a final JSON payload is returned (or tool rounds reach the cap and a final tool-less call forces JSON).
+3. `_parse_factcheck_response` cleans, validates, and returns the structured Thai dict to [[line-webhook-and-flex-ui]].
 
 ## 4. Dependencies & Downstream Consumers
 - Depends On: [[agent-reach-content-fetcher]], `openai`, `python-dotenv`, `urlextract`, DeepSeek API (`https://api.deepseek.com`)

@@ -5,7 +5,13 @@ import os
 import re
 from dotenv import load_dotenv
 from openai import OpenAI
-from reach_client import fetch_urls_context
+from reach_client import (
+    fetch_url_context,
+    fetch_urls_context,
+    is_enabled as is_reach_enabled,
+    search_web,
+    search_youtube,
+)
 from urlextract import URLExtract
 
 load_dotenv()
@@ -13,11 +19,81 @@ load_dotenv()
 DEEPSEEK_BASE_URL = "https://api.deepseek.com"
 DEFAULT_MODEL = "deepseek-flash"
 DEFAULT_TIMEOUT_SECONDS = 25.0
+DEFAULT_MAX_TOOL_ROUNDS = 3
+MAX_TOOL_CALLS_PER_ROUND = 4
 
 client = None
 extractor = URLExtract()
 
 _CODE_FENCE_RE = re.compile(r"^```(?:json)?\s*|\s*```$", re.IGNORECASE)
+
+_FACTCHECK_TOOLS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "search_web",
+            "description": (
+                "Search the web for news, official statements, scientific evidence, "
+                "or existing fact-checks to verify a claim."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {
+                        "type": "string",
+                        "description": "Search keywords in Thai or English.",
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "description": "Maximum number of results to return (1-10).",
+                    },
+                },
+                "required": ["query"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "search_youtube",
+            "description": "Search YouTube videos to verify viral clips or find official video statements.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {
+                        "type": "string",
+                        "description": "YouTube search query.",
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "description": "Maximum number of videos to return (1-10).",
+                    },
+                },
+                "required": ["query"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "read_url",
+            "description": (
+                "Fetch full readable content of a public web page or YouTube video "
+                "(including metadata and transcript) when a snippet is insufficient."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "url": {
+                        "type": "string",
+                        "description": "Public http(s) URL to read.",
+                    },
+                },
+                "required": ["url"],
+            },
+        },
+    },
+]
 
 
 def _get_timeout_seconds() -> float:
@@ -32,6 +108,28 @@ def _get_timeout_seconds() -> float:
     if timeout <= 0:
         raise ValueError("DEEPSEEK_TIMEOUT_SECONDS must be greater than 0.")
     return timeout
+
+
+def _is_search_tools_enabled() -> bool:
+    """Return True when search/read tool calling is enabled for fact-checking."""
+    if not is_reach_enabled():
+        return False
+    raw = os.getenv("FACTCHECK_SEARCH_ENABLED", "true").strip().lower()
+    return raw not in {"0", "false", "no", "off"}
+
+
+def _get_max_tool_rounds() -> int:
+    """Read and validate the maximum tool-calling rounds per fact-check request."""
+    raw = os.getenv("FACTCHECK_MAX_TOOL_ROUNDS")
+    if raw is None or not raw.strip():
+        return DEFAULT_MAX_TOOL_ROUNDS
+    try:
+        rounds = int(raw)
+    except ValueError as exc:
+        raise ValueError(f"Invalid FACTCHECK_MAX_TOOL_ROUNDS value: {raw!r}") from exc
+    if rounds < 0:
+        raise ValueError("FACTCHECK_MAX_TOOL_ROUNDS must be greater than or equal to 0.")
+    return rounds
 
 
 def _get_client():
@@ -95,13 +193,132 @@ def _parse_factcheck_response(raw_content: str, probability_key: str) -> dict:
     }
 
 
+def _serialize_assistant_tool_message(message) -> dict:
+    """Convert an assistant tool-call message object into a JSON-serializable dict."""
+    tool_calls_payload = []
+    for tc in getattr(message, "tool_calls", None) or []:
+        fn = getattr(tc, "function", None)
+        tool_calls_payload.append(
+            {
+                "id": getattr(tc, "id", ""),
+                "type": getattr(tc, "type", None) or "function",
+                "function": {
+                    "name": getattr(fn, "name", ""),
+                    "arguments": getattr(fn, "arguments", None) or "{}",
+                },
+            }
+        )
+    payload = {
+        "role": "assistant",
+        "content": getattr(message, "content", None) or "",
+        "tool_calls": tool_calls_payload,
+    }
+    reasoning = getattr(message, "reasoning_content", None)
+    if reasoning is not None:
+        payload["reasoning_content"] = reasoning
+    return payload
+
+
+def _execute_tool_call(name: str, raw_arguments: str) -> str:
+    """Execute one fact-check search/read tool call and return a JSON string."""
+    try:
+        args = json.loads(raw_arguments) if raw_arguments else {}
+    except json.JSONDecodeError as exc:
+        return json.dumps({"ok": False, "error": f"Invalid tool arguments JSON: {exc}"}, ensure_ascii=False)
+    if not isinstance(args, dict):
+        return json.dumps({"ok": False, "error": "Tool arguments must be a JSON object."}, ensure_ascii=False)
+
+    try:
+        if name == "search_web":
+            query = str(args.get("query") or "").strip()
+            if not query:
+                return json.dumps({"ok": False, "error": "Missing required 'query' argument."}, ensure_ascii=False)
+            results = search_web(query, limit=args.get("limit", 5))
+            return json.dumps(
+                {
+                    "ok": True,
+                    "query": query,
+                    "results": results,
+                    **({"note": "No web results found; judge cautiously."} if not results else {}),
+                },
+                ensure_ascii=False,
+            )
+
+        if name == "search_youtube":
+            query = str(args.get("query") or "").strip()
+            if not query:
+                return json.dumps({"ok": False, "error": "Missing required 'query' argument."}, ensure_ascii=False)
+            results = search_youtube(query, limit=args.get("limit", 3))
+            return json.dumps(
+                {
+                    "ok": True,
+                    "query": query,
+                    "results": results,
+                    **({"note": "No YouTube results found; judge cautiously."} if not results else {}),
+                },
+                ensure_ascii=False,
+            )
+
+        if name == "read_url":
+            url = str(args.get("url") or "").strip()
+            if not url:
+                return json.dumps({"ok": False, "error": "Missing required 'url' argument."}, ensure_ascii=False)
+            ctx = fetch_url_context(url)
+            if ctx is None:
+                return json.dumps({"ok": False, "url": url, "error": "Unable to fetch URL content."}, ensure_ascii=False)
+            return json.dumps({"ok": True, "content": ctx}, ensure_ascii=False)
+
+        return json.dumps({"ok": False, "error": f"Unknown tool: {name}"}, ensure_ascii=False)
+    except Exception as exc:
+        return json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False)
+
+
 def _request_json_completion(content, probability_key: str) -> dict:
-    """Send a chat completion request and parse the structured Thai fact-check JSON."""
-    response = _get_client().chat.completions.create(
+    """Send a chat completion request (with optional search tools) and parse JSON."""
+    api_client = _get_client()
+    messages: list[dict] = [{"role": "user", "content": content}]
+    max_rounds = _get_max_tool_rounds() if _is_search_tools_enabled() else 0
+
+    for _ in range(max_rounds):
+        response = api_client.chat.completions.create(
+            model=DEFAULT_MODEL,
+            messages=messages,
+            tools=_FACTCHECK_TOOLS,
+        )
+        message = response.choices[0].message
+        tool_calls = getattr(message, "tool_calls", None) or []
+        if not tool_calls:
+            return _parse_factcheck_response(message.content, probability_key)
+
+        messages.append(_serialize_assistant_tool_message(message))
+        for idx, tc in enumerate(tool_calls):
+            tc_id = getattr(tc, "id", "") or f"call_{idx}"
+            if idx >= MAX_TOOL_CALLS_PER_ROUND:
+                tool_output = json.dumps(
+                    {"ok": False, "error": "Tool call limit per round exceeded."},
+                    ensure_ascii=False,
+                )
+            else:
+                fn = getattr(tc, "function", None)
+                tool_output = _execute_tool_call(
+                    getattr(fn, "name", "") or "",
+                    getattr(fn, "arguments", "") or "",
+                )
+            messages.append({"role": "tool", "tool_call_id": tc_id, "content": tool_output})
+
+    if max_rounds > 0:
+        messages.append(
+            {
+                "role": "user",
+                "content": "Stop calling tools and return only the final JSON object matching the schema now.",
+            }
+        )
+
+    final_response = api_client.chat.completions.create(
         model=DEFAULT_MODEL,
-        messages=[{"role": "user", "content": content}],
+        messages=messages,
     )
-    raw_content = response.choices[0].message.content
+    raw_content = final_response.choices[0].message.content
     return _parse_factcheck_response(raw_content, probability_key)
 
 
@@ -154,6 +371,8 @@ def factcheck_text(text: str) -> tuple[dict, list[str] | None]:
         "Language rules: Write short_description and short_clarification in natural, grammatically clean Thai only. "
         "Do NOT mix stray English words into Thai sentences (only proper nouns or official acronyms such as NASA or WHO are allowed when necessary).\n"
         "If the content is uncited, find and cite reputable sources to support the legitimacy of the content. If the content is a video, summarize the transcript if available, otherwise summarize the metadata and judge cautiously.\n"
+        "Tool rules: If the claim involves recent events, specific facts, statistics, health/financial claims, or needs external verification beyond the provided text, "
+        "use the search_web, search_youtube, or read_url tools before answering; otherwise answer directly.\n"
         f"JSON schema: {schema}\n\n"
         f"Text: {text.strip()}{url_note}{context_block}"
     )
@@ -182,6 +401,8 @@ def factcheck_image_bytes(image_bytes: bytes, mime_type: str | None = None, imag
                 "Write short_description and short_clarification in natural, grammatically clean Thai only, "
                 "without mixing stray English words into Thai sentences. "
                 "If the content is uncited, find and cite reputable sources to support the legitimacy of the content. If the content is a video, summarize the transcript if available, otherwise summarize the metadata and judge cautiously.\n"
+                "If the image contains specific factual claims, news headlines, quotes, or promotions that need verification, "
+                "you may use the search_web, search_youtube, or read_url tools before returning the final JSON. "
                 f"JSON schema: {schema}"
             ),
         },

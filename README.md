@@ -4,8 +4,8 @@ Thai-language LINE Messaging API bot for detecting AI-generated images and fact-
 
 ## Features
 
-- **Image Analysis (`handle_image_message`)**: Downloads images from LINE, converts to JPEG in-memory, hosts via Cloudinary for LINE Flex hero rendering, and evaluates AI-generation probability + Thai clarification via `deepseek-flash`.
-- **Text & URL Fact-Checking (`handle_message`)**: Extracts URLs with `URLExtract`, enriches YouTube videos (metadata + subtitles) and web links via [Agent Reach](https://github.com/Panniantong/Agent-Reach), and returns a Thai Flex Message summarizing the claim, misinformation probability, and clarification.
+- **Image Analysis (`handle_image_message`)**: Downloads images from LINE, converts to JPEG in-memory, hosts via Cloudinary for LINE Flex hero rendering, and evaluates AI-generation probability + Thai clarification via `deepseek-flash` (with optional web/YouTube search tools when image claims need fact-checking).
+- **Text & URL Fact-Checking (`handle_message`)**: Extracts URLs with `URLExtract`, enriches YouTube videos (metadata + subtitles) and web links via [Agent Reach](https://github.com/Panniantong/Agent-Reach), gives `deepseek-flash` `search_web`, `search_youtube`, and `read_url` tools for on-demand fact verification, and returns a Thai Flex Message summarizing the claim, misinformation probability, and clarification.
 - **Health Probe**: `GET /health` returns `{"status": "ok"}`.
 
 ## Setup
@@ -40,6 +40,8 @@ Thai-language LINE Messaging API bot for detecting AI-generated images and fact-
    - `HOST` (default: `0.0.0.0`)
    - `PORT` (default: `25990`)
    - `DEEPSEEK_TIMEOUT_SECONDS` (default: `25.0`)
+   - `FACTCHECK_SEARCH_ENABLED` (default: `true`)
+   - `FACTCHECK_MAX_TOOL_ROUNDS` (default: `3`)
    - `AGENT_REACH_ENABLED` (default: `true`)
    - `AGENT_REACH_TIMEOUT_SECONDS` (default: `15.0`)
    - `AGENT_REACH_SUBTITLE_LANGS` (default: `th,th-orig,en,en-orig`)
