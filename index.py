@@ -408,5 +408,6 @@ if __name__ == "__main__":
         from waitress import serve
 
         serve(app, host=host, port=port)
+        print(f"Server is running on http://{host}:{port}")
     except ImportError:
         app.run(host=host, port=port)
