@@ -153,6 +153,7 @@ def factcheck_text(text: str) -> tuple[dict, list[str] | None]:
         "- 0.70 to 1.00: Demonstrably false claim, scientifically contradicted, known hoax, or clear financial/impersonation scam.\n"
         "Language rules: Write short_description and short_clarification in natural, grammatically clean Thai only. "
         "Do NOT mix stray English words into Thai sentences (only proper nouns or official acronyms such as NASA or WHO are allowed when necessary).\n"
+        "If the content is uncited, find and cite reputable sources to support the legitimacy of the content. If the content is a video, summarize the transcript if available, otherwise summarize the metadata and judge cautiously.\n"
         f"JSON schema: {schema}\n\n"
         f"Text: {text.strip()}{url_note}{context_block}"
     )
@@ -180,6 +181,7 @@ def factcheck_image_bytes(image_bytes: bytes, mime_type: str | None = None, imag
                 "with the following structure based on this image. DO NOT leave any fields blank (null). "
                 "Write short_description and short_clarification in natural, grammatically clean Thai only, "
                 "without mixing stray English words into Thai sentences. "
+                "If the content is uncited, find and cite reputable sources to support the legitimacy of the content. If the content is a video, summarize the transcript if available, otherwise summarize the metadata and judge cautiously.\n"
                 f"JSON schema: {schema}"
             ),
         },
