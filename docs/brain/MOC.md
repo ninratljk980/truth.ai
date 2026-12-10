@@ -1,0 +1,46 @@
+# Project Knowledge Map of Contents (MOC)
+
+> Auto-generated project second brain index. Run `python3 pm_brain.py reindex` to refresh.
+
+## 1. Systems Architecture
+| System | Status | Tags | Dependencies | Research |
+| :--- | :--- | :--- | :--- | :--- |
+| [[ai-fact-check-engine|AI Fact-Check Engine]] | `active` | `deepseek`, `openai-sdk`, `vision` | - | - |
+| [[line-webhook-and-flex-ui|LINE Webhook and Flex UI]] | `active` | `flask`, `line-sdk`, `flex-message` | [[media-hosting-pipeline]], [[ai-fact-check-engine]] | - |
+| [[media-hosting-pipeline|Media Hosting Pipeline]] | `active` | `pillow`, `cloudinary`, `images` | - | - |
+
+## 2. System Dependency Diagram
+```mermaid
+graph TD
+    classDef sys fill:#e1f5fe,stroke:#0288d1,stroke-width:2px;
+    classDef concept fill:#f3e5f5,stroke:#7b1fa2,stroke-width:1px;
+    classDef research fill:#e8f5e9,stroke:#388e3c,stroke-width:1px;
+    ai_fact_check_engine["AI Fact-Check Engine"]:::sys
+    line_webhook_and_flex_ui["LINE Webhook and Flex UI"]:::sys
+    media_hosting_pipeline["Media Hosting Pipeline"]:::sys
+    thai_ai_fact_checking_bot["Thai AI Fact-Checking Bot"]:::concept
+    ai_fact_check_engine --- 2026_12_10_initial_project_inspection_and_second_brain_setup
+    ai_fact_check_engine --- line_webhook_and_flex_ui
+    line_webhook_and_flex_ui --- 2026_12_10_initial_project_inspection_and_second_brain_setup
+    line_webhook_and_flex_ui -->|depends on| ai_fact_check_engine
+    line_webhook_and_flex_ui -->|depends on| media_hosting_pipeline
+    media_hosting_pipeline --- 2026_12_10_initial_project_inspection_and_second_brain_setup
+    media_hosting_pipeline --- line_webhook_and_flex_ui
+    thai_ai_fact_checking_bot --- ai_fact_check_engine
+    thai_ai_fact_checking_bot --- line_webhook_and_flex_ui
+    thai_ai_fact_checking_bot --- media_hosting_pipeline
+```
+
+## 3. Core Concepts
+| Concept | Status | Tags |
+| :--- | :--- | :--- |
+| [[thai-ai-fact-checking-bot|Thai AI Fact-Checking Bot]] | `active` | `line-bot`, `fact-check`, `thai` |
+
+## 4. Research Tracks & Spikes
+| Research Note | Status | Tags | Evaluates Systems |
+| :--- | :--- | :--- | :--- |
+
+## 5. Progression & Milestones
+| Milestone / Progression Log | Status | Date |
+| :--- | :--- | :--- |
+| [[2026-12-10-initial-project-inspection-and-second-brain-setup|Initial Project Inspection and Second Brain Setup]] | `active` | 2026-12-10 |
