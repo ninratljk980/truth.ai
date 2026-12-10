@@ -58,16 +58,6 @@ _TEXT_VERDICTS = (
     (0.0, "ข้อมูลนี้มีแนวโน้มน่าเชื่อถือ", "#2E7D32"),
 )
 
-WELCOME_MESSAGE = (
-    "สวัสดีครับ! ยินดีต้อนรับสู่ truth.ai\n"
-    "ผู้ช่วยตรวจสอบข่าวสาร ข้อความ และภาพ AI บน LINE\n\n"
-    "ส่งสิ่งที่ต้องการตรวจสอบเข้ามาได้เลยครับ:\n"
-    "• รูปภาพ: วิเคราะห์แนวโน้มว่าเป็นภาพที่สร้างจาก AI พร้อมคำชี้แจง\n"
-    "• ข้อความ ข่าว หรือลิงก์ (รวมถึง YouTube และบทความ): ตรวจสอบความน่าเชื่อถือและสรุปข้อเท็จจริง\n\n"
-    "เริ่มต้นด้วยการส่งภาพ ข้อความ หรือลิงก์ที่สงสัยมาได้เลย!"
-)
-
-
 def validate_config() -> None:
     """Validate that all required environment variables are configured."""
     missing = [name for name in REQUIRED_ENV_VARS if not (os.getenv(name) or "").strip()]
@@ -271,8 +261,94 @@ def on_follow(event):
                 line_bot_api,
                 event.reply_token,
                 [
-                    TextMessage(text=WELCOME_MESSAGE),
-                    # TODO: เพิ่ม FlexMessage ต่อจากข้อความนี้เมื่อส่งมา
+                    FlexMessage(
+                        alt_text="Flex Message",
+                        contents=FlexContainer.from_json(json.dumps({
+                            "type": "bubble",
+                            "hero": {
+                                "type": "image",
+                                "url": "https://user71265.na.imgto.link/public/20261209/ae8cfda5bf95ea680b508f24-aibanner.avif",
+                                "size": "full",
+                                "aspectRatio": "16:9",
+                                "aspectMode": "cover",
+                                "action": {
+                                "type": "uri",
+                                "uri": "https://line.me/"
+                                }
+                            },
+                            "body": {
+                                "type": "box",
+                                "layout": "vertical",
+                                "contents": [
+                                {
+                                    "type": "text",
+                                    "text": "ยินดีต้อนรับสู่...",
+                                    "weight": "regular",
+                                    "size": "lg",
+                                    "wrap": True
+                                },
+                                {
+                                    "type": "text",
+                                    "text": "แมวดู AI",
+                                    "contents": [],
+                                    "size": "xxl",
+                                    "weight": "bold",
+                                    "wrap": True
+                                },
+                                {
+                                    "type": "box",
+                                    "layout": "vertical",
+                                    "margin": "lg",
+                                    "spacing": "sm",
+                                    "contents": [
+                                    {
+                                        "type": "box",
+                                        "layout": "baseline",
+                                        "spacing": "sm",
+                                        "contents": [
+                                        {
+                                            "type": "text",
+                                            "text": "ตัวช่วยตรวจจับภาพ AI ของคุณ!",
+                                            "wrap": True,
+                                            "color": "#6b6b6b",
+                                            "size": "lg",
+                                            "flex": 5
+                                        }
+                                        ]
+                                    },
+                                    {
+                                        "type": "separator",
+                                        "margin": "lg"
+                                    },
+                                    {
+                                        "type": "box",
+                                        "layout": "baseline",
+                                        "spacing": "sm",
+                                        "contents": [
+                                        {
+                                            "type": "text",
+                                            "text": "วิธีใช้งาน",
+                                            "color": "#6b6b6b",
+                                            "size": "lg",
+                                            "wrap": True,
+                                            "decoration": "underline",
+                                            "flex": 20
+                                        }
+                                        ]
+                                    },
+                                    {
+                                        "type": "text",
+                                        "text": "ส่งภาพในช่องแชต และเราจะบอกคุณว่าภาพนั้นเป็นภาพจาก AI หรือไม่",
+                                        "contents": [],
+                                        "wrap": True,
+                                        "size": "lg"
+                                    }
+                                    ]
+                                }
+                                ]
+                            }
+                        }
+                    )))
                 ],
             )
         except Exception:
