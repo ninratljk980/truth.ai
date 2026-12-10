@@ -1,16 +1,27 @@
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
+import threading
+import time
 from typing import Optional
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_REACH_TIMEOUT_SECONDS = 15.0
 DEFAULT_SUBTITLE_LANGS = "th,th-orig,en,en-orig"
+DEFAULT_CACHE_TTL_SECONDS = 300.0
+DEFAULT_RATE_LIMIT_COOLDOWN_SECONDS = 60.0
+MAX_CACHE_ENTRIES = 128
 MAX_URLS_PER_MESSAGE = 3
 MAX_URL_CONTEXT_CHARS = 4000
+
+_RETRY_AFTER_RE = re.compile(r"(\d+)\s*seconds?", re.IGNORECASE)
+_STATE_LOCK = threading.Lock()
+_URL_CACHE: dict[str, tuple[float, dict]] = {}
+_CHANNEL_COOLDOWN_UNTIL: dict[str, float] = {}
 
 
 def is_enabled() -> bool:
@@ -38,6 +49,27 @@ def _get_subtitle_langs() -> str:
     return (os.getenv("AGENT_REACH_SUBTITLE_LANGS") or DEFAULT_SUBTITLE_LANGS).strip()
 
 
+def _get_cache_ttl_seconds() -> float:
+    """Read URL context cache TTL in seconds (`0` disables caching)."""
+    raw = os.getenv("AGENT_REACH_CACHE_TTL_SECONDS")
+    if raw is None or not raw.strip():
+        return DEFAULT_CACHE_TTL_SECONDS
+    try:
+        value = float(raw)
+    except ValueError as exc:
+        raise ValueError(f"Invalid AGENT_REACH_CACHE_TTL_SECONDS value: {raw!r}") from exc
+    if value < 0:
+        raise ValueError("AGENT_REACH_CACHE_TTL_SECONDS must be greater than or equal to 0.")
+    return value
+
+
+def clear_cache() -> None:
+    """Clear in-memory URL context cache and per-channel rate-limit cooldowns."""
+    with _STATE_LOCK:
+        _URL_CACHE.clear()
+        _CHANNEL_COOLDOWN_UNTIL.clear()
+
+
 def _truncate(text: str, limit: int = MAX_URL_CONTEXT_CHARS) -> str:
     """Truncate text cleanly to avoid overflowing LLM prompt budgets."""
     cleaned = text.strip()
@@ -49,6 +81,80 @@ def _truncate(text: str, limit: int = MAX_URL_CONTEXT_CHARS) -> str:
 def _is_youtube_url(url: str) -> bool:
     lowered = url.lower()
     return "youtube.com/" in lowered or "youtu.be/" in lowered
+
+
+def _predicted_channel(url: str) -> str:
+    """Return the channel name most likely to handle `url` for cooldown checks."""
+    return "youtube" if _is_youtube_url(url) else "web"
+
+
+def _is_channel_in_cooldown(channel: str) -> bool:
+    """Return True if `channel` is currently paused due to an upstream rate limit."""
+    now = time.monotonic()
+    with _STATE_LOCK:
+        until = _CHANNEL_COOLDOWN_UNTIL.get(channel)
+        if until is None:
+            return False
+        if now >= until:
+            _CHANNEL_COOLDOWN_UNTIL.pop(channel, None)
+            return False
+        return True
+
+
+def _record_rate_limit(channel: str, error_obj: object) -> None:
+    """Pause `channel` temporarily when Agent Reach reports RATE_LIMITED."""
+    if not isinstance(error_obj, dict) or error_obj.get("code") != "RATE_LIMITED":
+        return
+
+    retry_after = error_obj.get("retry_after_seconds")
+    seconds: Optional[float] = None
+    if isinstance(retry_after, (int, float)) and retry_after > 0:
+        seconds = float(retry_after)
+    else:
+        for field in ("hint", "message"):
+            text = error_obj.get(field)
+            if isinstance(text, str):
+                match = _RETRY_AFTER_RE.search(text)
+                if match:
+                    seconds = float(match.group(1))
+                    break
+
+    cooldown = max(1.0, seconds if seconds is not None else DEFAULT_RATE_LIMIT_COOLDOWN_SECONDS)
+    with _STATE_LOCK:
+        _CHANNEL_COOLDOWN_UNTIL[channel] = time.monotonic() + cooldown
+    logger.warning("Pausing Agent Reach channel %r for %.0fs due to RATE_LIMITED.", channel, cooldown)
+
+
+def _get_cached_context(url: str) -> Optional[dict]:
+    """Return a cached context copy for `url` if present and unexpired."""
+    if _get_cache_ttl_seconds() <= 0:
+        return None
+    now = time.monotonic()
+    with _STATE_LOCK:
+        entry = _URL_CACHE.get(url)
+        if entry is None:
+            return None
+        expires_at, ctx = entry
+        if now >= expires_at:
+            _URL_CACHE.pop(url, None)
+            return None
+        return dict(ctx)
+
+
+def _set_cached_context(url: str, ctx: dict) -> None:
+    """Cache a normalized URL context in memory with bounded capacity."""
+    ttl = _get_cache_ttl_seconds()
+    if ttl <= 0:
+        return
+    now = time.monotonic()
+    with _STATE_LOCK:
+        expired = [key for key, (exp, _) in _URL_CACHE.items() if now >= exp]
+        for key in expired:
+            _URL_CACHE.pop(key, None)
+        if len(_URL_CACHE) >= MAX_CACHE_ENTRIES and url not in _URL_CACHE:
+            oldest_key = min(_URL_CACHE, key=lambda key: _URL_CACHE[key][0])
+            _URL_CACHE.pop(oldest_key, None)
+        _URL_CACHE[url] = (now + ttl, dict(ctx))
 
 
 def _run_in_process_read(url: str, timeout: float) -> Optional[dict]:
@@ -70,7 +176,7 @@ def _run_in_process_read(url: str, timeout: float) -> Optional[dict]:
     envelope = run_action(target, "read", {"target": url}, timeout=timeout)
     if envelope.get("ok") and (_is_youtube_url(url) or envelope.get("channel") == "youtube"):
         yt_channel = next((ch for ch in channels if ch.name == "youtube"), None)
-        if yt_channel and find_action(yt_channel, "subtitle"):
+        if yt_channel and find_action(yt_channel, "subtitle") and not _is_channel_in_cooldown("youtube"):
             sub_env = run_action(
                 yt_channel,
                 "subtitle",
@@ -79,6 +185,8 @@ def _run_in_process_read(url: str, timeout: float) -> Optional[dict]:
             )
             if sub_env.get("ok") and sub_env.get("items"):
                 envelope = {**envelope, "subtitle_items": sub_env["items"]}
+            elif sub_env and not sub_env.get("ok"):
+                _record_rate_limit(sub_env.get("channel") or "youtube", sub_env.get("error"))
     return envelope
 
 
@@ -117,12 +225,15 @@ def _run_cli_read(url: str, timeout: float) -> Optional[dict]:
     if envelope is None:
         return None
     if (_is_youtube_url(url) or envelope.get("channel") == "youtube") and envelope.get("ok"):
-        sub_env = _run_cli_json(
-            ["youtube", "subtitle", url, "--lang", _get_subtitle_langs(), "--timeout", str(timeout)],
-            timeout,
-        )
-        if sub_env and sub_env.get("ok") and sub_env.get("items"):
-            envelope = {**envelope, "subtitle_items": sub_env["items"]}
+        if not _is_channel_in_cooldown("youtube"):
+            sub_env = _run_cli_json(
+                ["youtube", "subtitle", url, "--lang", _get_subtitle_langs(), "--timeout", str(timeout)],
+                timeout,
+            )
+            if sub_env and sub_env.get("ok") and sub_env.get("items"):
+                envelope = {**envelope, "subtitle_items": sub_env["items"]}
+            elif sub_env and not sub_env.get("ok"):
+                _record_rate_limit(sub_env.get("channel") or "youtube", sub_env.get("error"))
     return envelope
 
 
@@ -130,6 +241,7 @@ def _format_envelope(url: str, envelope: Optional[dict]) -> Optional[dict]:
     """Normalize an Agent Reach response envelope into compact prompt context."""
     if not envelope or not envelope.get("ok"):
         if envelope and envelope.get("error"):
+            _record_rate_limit(envelope.get("channel") or _predicted_channel(url), envelope["error"])
             logger.info("Agent Reach could not read %s: %s", url, envelope["error"])
         return None
 
@@ -160,19 +272,32 @@ def _format_envelope(url: str, envelope: Optional[dict]) -> Optional[dict]:
 
 def fetch_url_context(url: str) -> Optional[dict]:
     """Fetch normalized content (and YouTube transcripts) for a single URL."""
-    if not is_enabled() or not url.lower().startswith(("http://", "https://")):
+    cleaned_url = url.strip()
+    if not is_enabled() or not cleaned_url.lower().startswith(("http://", "https://")):
+        return None
+
+    cached = _get_cached_context(cleaned_url)
+    if cached is not None:
+        return cached
+
+    channel = _predicted_channel(cleaned_url)
+    if _is_channel_in_cooldown(channel):
+        logger.info("Skipping Agent Reach fetch for %s because channel %r is in cooldown.", cleaned_url, channel)
         return None
 
     timeout = _get_timeout_seconds()
     try:
-        envelope = _run_in_process_read(url, timeout)
+        envelope = _run_in_process_read(cleaned_url, timeout)
         if envelope is None:
-            envelope = _run_cli_read(url, timeout)
+            envelope = _run_cli_read(cleaned_url, timeout)
     except Exception as exc:
-        logger.warning("Agent Reach failed for %s: %s", url, exc)
+        logger.warning("Agent Reach failed for %s: %s", cleaned_url, exc)
         return None
 
-    return _format_envelope(url, envelope)
+    formatted = _format_envelope(cleaned_url, envelope)
+    if formatted is not None:
+        _set_cached_context(cleaned_url, formatted)
+    return formatted
 
 
 def fetch_urls_context(urls: list[str], max_urls: int = MAX_URLS_PER_MESSAGE) -> list[dict]:

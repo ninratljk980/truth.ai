@@ -22,10 +22,12 @@ graph TD
     media_hosting_pipeline["Media Hosting Pipeline"]:::sys
     thai_ai_fact_checking_bot["Thai AI Fact-Checking Bot"]:::concept
     agent_reach_content_fetcher --- 2026_12_10_agent_reach_youtube_and_link_enrichment
+    agent_reach_content_fetcher --- 2026_12_10_reach_cache_cooldown_and_prompt_calibration
     agent_reach_content_fetcher --- ai_fact_check_engine
     ai_fact_check_engine --- 2026_12_10_agent_reach_youtube_and_link_enrichment
     ai_fact_check_engine --- 2026_12_10_critical_bugs_fixed_and_unit_tests_added
     ai_fact_check_engine --- 2026_12_10_initial_project_inspection_and_second_brain_setup
+    ai_fact_check_engine --- 2026_12_10_reach_cache_cooldown_and_prompt_calibration
     ai_fact_check_engine --- 2026_12_10_reliability_config_validation_wsgi_and_expanded_tests
     ai_fact_check_engine -->|depends on| agent_reach_content_fetcher
     ai_fact_check_engine --- line_webhook_and_flex_ui
@@ -57,6 +59,7 @@ graph TD
 | Milestone / Progression Log | Status | Date |
 | :--- | :--- | :--- |
 | [[2026-12-10-reliability-config-validation-wsgi-and-expanded-tests|Reliability, Config Validation, WSGI, and Expanded Tests]] | `active` | 2026-12-10 |
+| [[2026-12-10-reach-cache-cooldown-and-prompt-calibration|Reach Cache, Cooldowns, and Fact-Check Prompt Calibration]] | `active` | 2026-12-10 |
 | [[2026-12-10-initial-project-inspection-and-second-brain-setup|Initial Project Inspection and Second Brain Setup]] | `active` | 2026-12-10 |
 | [[2026-12-10-critical-bugs-fixed-and-unit-tests-added|Critical Bugs Fixed and Unit Tests Added]] | `active` | 2026-12-10 |
 | [[2026-12-10-agent-reach-youtube-and-link-enrichment|Agent Reach YouTube and Link Enrichment]] | `active` | 2026-12-10 |
