@@ -267,14 +267,10 @@ def on_follow(event):
                             "type": "bubble",
                             "hero": {
                                 "type": "image",
-                                "url": "https://drive.google.com/file/d/1g4oMKfNlwHsSFOFeWIFq10n3U34O-2x7/preview",
+                                "url": "https://user71265.na.imgto.link/public/20261209/ae8cfda5bf95ea680b508f24-aibanner.avif",
                                 "size": "full",
-                                "aspectRatio": "16:9",
+                                "aspectRatio": "20:10",
                                 "aspectMode": "cover",
-                                "action": {
-                                "type": "uri",
-                                "uri": "https://line.me/"
-                                }
                             },
                             "body": {
                                 "type": "box",
