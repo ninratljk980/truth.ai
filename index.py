@@ -200,7 +200,7 @@ def generate_text_flex_message(data: dict, urls: list) -> FlexMessage:
         description_label="สรุปข้อความ",
         description=data["short_description"],
         clarification=data["short_clarification"],
-        image_url=link_preview(urls[0]) if urls else None,
+        image_url=link_preview(urls[0]).absolute_image if urls else None,
     )
 
 
