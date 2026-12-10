@@ -298,7 +298,11 @@ class TestAiModule(unittest.TestCase):
         mock_fetch.assert_called_once_with(["https://youtu.be/abc123", "https://example.com/b"])
         self.assertEqual(result["misinformation_probability"], 1.0)
         self.assertEqual(returned_urls, ["https://youtu.be/abc123", "https://example.com/b"])
-        sent_prompt = self.mock_client.chat.completions.create.call_args.kwargs["messages"][0]["content"]
+        sent_msgs = self.mock_client.chat.completions.create.call_args.kwargs["messages"]
+        self.assertEqual(sent_msgs[0]["role"], "system")
+        self.assertIn("แมวดูAI", sent_msgs[0]["content"])
+        self.assertIn("search_web", sent_msgs[0]["content"])
+        sent_prompt = sent_msgs[1]["content"]
         self.assertIn("https://youtu.be/abc123", sent_prompt)
         self.assertIn("https://example.com/b", sent_prompt)
         self.assertIn("วิดีโอทดสอบ", sent_prompt)
@@ -316,7 +320,7 @@ class TestAiModule(unittest.TestCase):
             result, urls = ai_module.factcheck_text("เช็กข่าว https://example.com/offline")
         self.assertEqual(result["misinformation_probability"], 0.3)
         self.assertIsNone(urls)
-        sent_prompt = self.mock_client.chat.completions.create.call_args.kwargs["messages"][0]["content"]
+        sent_prompt = self.mock_client.chat.completions.create.call_args.kwargs["messages"][1]["content"]
         self.assertNotIn("Fetched link content:", sent_prompt)
         self.assertIn("0.40 to 0.69", sent_prompt)
 
@@ -355,7 +359,7 @@ class TestAiModule(unittest.TestCase):
             os.remove(path)
 
         self.assertEqual(result["ai_generated_probability"], 0.2)
-        sent_content = self.mock_client.chat.completions.create.call_args.kwargs["messages"][0]["content"]
+        sent_content = self.mock_client.chat.completions.create.call_args.kwargs["messages"][1]["content"]
         image_url = sent_content[1]["image_url"]["url"]
         self.assertTrue(image_url.startswith("data:image/jpeg;base64,"))
 
@@ -372,7 +376,7 @@ class TestAiModule(unittest.TestCase):
         )
         result = ai_module.factcheck_image_bytes(b"\x89PNG\r\n\x1a\nfake-png")
         self.assertEqual(result["ai_generated_probability"], 0.75)
-        sent_content = self.mock_client.chat.completions.create.call_args.kwargs["messages"][0]["content"]
+        sent_content = self.mock_client.chat.completions.create.call_args.kwargs["messages"][1]["content"]
         self.assertTrue(sent_content[1]["image_url"]["url"].startswith("data:image/png;base64,"))
 
     def test_get_client_uses_configured_timeout_and_validates_invalid_values(self):
@@ -433,13 +437,14 @@ class TestAiModule(unittest.TestCase):
         self.assertEqual(result["misinformation_probability"], 0.9)
         self.assertEqual(self.mock_client.chat.completions.create.call_count, 2)
         second_call_msgs = self.mock_client.chat.completions.create.call_args_list[1].kwargs["messages"]
-        self.assertEqual(second_call_msgs[1]["role"], "assistant")
-        self.assertEqual(second_call_msgs[1]["reasoning_content"], "need to verify claim")
-        self.assertEqual(second_call_msgs[2]["role"], "tool")
-        self.assertEqual(second_call_msgs[2]["tool_call_id"], "call_1")
-        self.assertTrue(json.loads(second_call_msgs[2]["content"])["ok"])
-        self.assertEqual(second_call_msgs[3]["tool_call_id"], "call_2")
+        self.assertEqual(second_call_msgs[0]["role"], "system")
+        self.assertEqual(second_call_msgs[2]["role"], "assistant")
+        self.assertEqual(second_call_msgs[2]["reasoning_content"], "need to verify claim")
+        self.assertEqual(second_call_msgs[3]["role"], "tool")
+        self.assertEqual(second_call_msgs[3]["tool_call_id"], "call_1")
         self.assertTrue(json.loads(second_call_msgs[3]["content"])["ok"])
+        self.assertEqual(second_call_msgs[4]["tool_call_id"], "call_2")
+        self.assertTrue(json.loads(second_call_msgs[4]["content"])["ok"])
 
     def test_factcheck_image_can_trigger_youtube_search_tool(self):
         self.mock_client.chat.completions.create.side_effect = [
@@ -495,8 +500,8 @@ class TestAiModule(unittest.TestCase):
         self.assertIn("tools", first_kwargs)
         self.assertNotIn("tools", second_kwargs)
         self.assertEqual(second_kwargs["messages"][-1]["role"], "user")
-        self.assertFalse(json.loads(second_kwargs["messages"][2]["content"])["ok"])
         self.assertFalse(json.loads(second_kwargs["messages"][3]["content"])["ok"])
+        self.assertFalse(json.loads(second_kwargs["messages"][4]["content"])["ok"])
 
     def test_search_tools_disabled_omits_tools_and_validates_rounds_env(self):
         self.mock_client.chat.completions.create.return_value = _fake_completion(
@@ -508,7 +513,10 @@ class TestAiModule(unittest.TestCase):
         )
         with patch.dict(os.environ, {"FACTCHECK_SEARCH_ENABLED": "false"}, clear=False):
             ai_module.factcheck_text("ทดสอบข้อความ")
-        self.assertNotIn("tools", self.mock_client.chat.completions.create.call_args.kwargs)
+        call_kwargs = self.mock_client.chat.completions.create.call_args.kwargs
+        self.assertNotIn("tools", call_kwargs)
+        self.assertEqual(call_kwargs["messages"][0]["role"], "system")
+        self.assertNotIn("When and how to use tools", call_kwargs["messages"][0]["content"])
 
         with patch.dict(os.environ, {"FACTCHECK_MAX_TOOL_ROUNDS": "-1"}, clear=False):
             with self.assertRaises(ValueError):

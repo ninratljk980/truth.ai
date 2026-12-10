@@ -19,6 +19,7 @@ Added Agent Reach search capabilities and wired OpenAI-compatible function calli
   - Added `search_reach`, `search_web`, and `search_youtube` backed by Agent Reach in-process dispatch with CLI fallback (`agent-reach <channel> search`).
   - Added shared bounded TTL caching (`_URL_CACHE` and `_SEARCH_CACHE`) and per-channel `RATE_LIMITED` cooldown enforcement.
 - [[ai-fact-check-engine]] (`ai_module.py`):
+  - Added `FACTCHECK_SYSTEM_PROMPT` / `_build_system_prompt` establishing the friendly **แมวดูAI** Thai persona, clean Thai prose rules, answer structure, and explicit tool-selection guidance (`search_web` vs. `search_youtube` vs. `read_url`, plus when not to call tools).
   - Added `_FACTCHECK_TOOLS` (`search_web`, `search_youtube`, `read_url`), `_execute_tool_call`, and a bounded multi-turn tool loop in `_request_json_completion` controlled by `FACTCHECK_SEARCH_ENABLED` (default `true`) and `FACTCHECK_MAX_TOOL_ROUNDS` (default `3`).
   - Updated text and image fact-check prompts to allow on-demand tool usage when claims require external verification.
 - Updated `.env.example`, `README.md`, and expanded `tests/test_truth_ai.py` to 29 passing unit tests.

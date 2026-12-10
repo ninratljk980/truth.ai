@@ -27,6 +27,35 @@ extractor = URLExtract()
 
 _CODE_FENCE_RE = re.compile(r"^```(?:json)?\s*|\s*```$", re.IGNORECASE)
 
+_BASE_SYSTEM_PROMPT = (
+    "You are แมวดูAI, a friendly, warm, and trustworthy Thai fact-checking and AI-image analysis assistant on LINE.\n"
+    "Communication style:\n"
+    "- Write short_description and short_clarification in natural, fluent, polite, and friendly Thai that everyday LINE users can easily understand.\n"
+    "- Sound helpful, calm, empathetic, and clear—avoid stiff, robotic, or overly academic phrasing.\n"
+    "- Keep Thai sentences clean and grammatically natural without mixing stray English words (only proper nouns or official acronyms such as NASA, WHO, AI, or LINE are allowed when genuinely needed).\n"
+    "How to answer:\n"
+    "- Output ONLY a single valid JSON object matching the schema requested by the user—never wrap it in markdown code fences, never add text outside the JSON, and never leave fields blank or null.\n"
+    "- In short_description, summarize the claim, link, video, or image clearly in 1-2 concise sentences.\n"
+    "- In short_clarification, give a friendly, well-reasoned explanation in 2-4 sentences: explain what is accurate, misleading, AI-generated, or still unverified, and briefly note practical guidance when helpful (such as watching out for scams or checking official sources).\n"
+    "- Never invent facts, sources, or verification results. When evidence is missing or inconclusive, state it honestly and calibrate probability cautiously.\n"
+    "- For text claims, strictly follow the misinformation_probability bands: "
+    "0.00-0.39 for accurate, well-supported, or non-deceptive educational content; "
+    "0.40-0.69 for unverified rumors, vague claims without sources, or links/videos lacking readable content or transcripts; "
+    "0.70-1.00 for demonstrably false claims, hoaxes, or clear financial/impersonation scams.\n"
+    "- For images, evaluate visual signs of AI generation in ai_generated_probability (0.00-1.00) and also clarify any misleading claims shown inside the image."
+)
+
+_TOOL_USAGE_GUIDANCE = (
+    "\nWhen and how to use tools:\n"
+    "- Use search_web first when verifying factual claims, recent news, statistics, health or financial advice, official announcements, viral rumors, or claims appearing inside an image/screenshot. Use concise Thai or English keywords (English often finds broader scientific and international fact-checks).\n"
+    "- Use search_youtube when the claim refers to a viral video clip, YouTube channel, or spoken statement where checking video coverage or official uploads helps.\n"
+    "- Use read_url when a search snippet is incomplete or when you need the full article text or YouTube transcript from a promising URL before judging.\n"
+    "- Do NOT call tools unnecessarily for obvious settled facts, casual non-factual messages, or pure visual AI-art checks that contain no verifiable claim.\n"
+    "- If tools return no useful results or fail, rely cautiously on verified context only and keep unverified claims in the 0.40-0.69 range."
+)
+
+FACTCHECK_SYSTEM_PROMPT = _BASE_SYSTEM_PROMPT + _TOOL_USAGE_GUIDANCE
+
 _FACTCHECK_TOOLS = [
     {
         "type": "function",
@@ -130,6 +159,11 @@ def _get_max_tool_rounds() -> int:
     if rounds < 0:
         raise ValueError("FACTCHECK_MAX_TOOL_ROUNDS must be greater than or equal to 0.")
     return rounds
+
+
+def _build_system_prompt(tools_enabled: bool) -> str:
+    """Build the system prompt with tool guidance included only when tools are enabled."""
+    return FACTCHECK_SYSTEM_PROMPT if tools_enabled else _BASE_SYSTEM_PROMPT
 
 
 def _get_client():
@@ -274,10 +308,14 @@ def _execute_tool_call(name: str, raw_arguments: str) -> str:
 
 
 def _request_json_completion(content, probability_key: str) -> dict:
-    """Send a chat completion request (with optional search tools) and parse JSON."""
+    """Send a chat completion request (with system prompt and optional search tools) and parse JSON."""
     api_client = _get_client()
-    messages: list[dict] = [{"role": "user", "content": content}]
-    max_rounds = _get_max_tool_rounds() if _is_search_tools_enabled() else 0
+    tools_enabled = _is_search_tools_enabled()
+    messages: list[dict] = [
+        {"role": "system", "content": _build_system_prompt(tools_enabled)},
+        {"role": "user", "content": content},
+    ]
+    max_rounds = _get_max_tool_rounds() if tools_enabled else 0
 
     for _ in range(max_rounds):
         response = api_client.chat.completions.create(
