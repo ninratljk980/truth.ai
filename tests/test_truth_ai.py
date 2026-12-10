@@ -208,6 +208,7 @@ def _ensure_stub_dependencies():
             msg.ShowLoadingAnimationRequest = _DataObj
             msg.TextMessage = _DataObj
 
+            wh.FollowEvent = type("FollowEvent", (), {})
             wh.MessageEvent = type("MessageEvent", (), {})
             wh.TextMessageContent = type("TextMessageContent", (), {})
             wh.ImageMessageContent = type("ImageMessageContent", (), {})
