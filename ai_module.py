@@ -156,7 +156,7 @@ def factcheck_text(text: str) -> dict:
         f"JSON schema: {schema}\n\n"
         f"Text: {text.strip()}{url_note}{context_block}"
     )
-    return _request_json_completion(prompt, "misinformation_probability")
+    return _request_json_completion(prompt, "misinformation_probability"), urls if len(url_contexts) > 0 else None
 
 
 def factcheck_image_bytes(image_bytes: bytes, mime_type: str | None = None, image_path: str = "") -> dict:

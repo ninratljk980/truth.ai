@@ -22,6 +22,7 @@ from linebot.v3.messaging import (
 )
 from linebot.v3.webhooks import ImageMessageContent, MessageEvent, FollowEvent, TextMessageContent
 from PIL import Image
+from linkpreview import link_preview
 
 load_dotenv()
 
@@ -186,7 +187,7 @@ def generate_flex_message(data: dict, image_url: str) -> FlexMessage:
     )
 
 
-def generate_text_flex_message(data: dict) -> FlexMessage:
+def generate_text_flex_message(data: dict, urls: list) -> FlexMessage:
     """Create a FlexMessage summarizing a text fact-check result."""
     probability = float(data["misinformation_probability"])
     verdict_text, verdict_color = _select_verdict(probability, _TEXT_VERDICTS)
@@ -199,6 +200,7 @@ def generate_text_flex_message(data: dict) -> FlexMessage:
         description_label="สรุปข้อความ",
         description=data["short_description"],
         clarification=data["short_clarification"],
+        image_url=link_preview(urls[0]).absolute_image if urls else None,
     )
 
 
@@ -356,8 +358,8 @@ def handle_message(event):
         line_bot_api = MessagingApi(api_client)
         try:
             _show_loading_if_user(line_bot_api, event)
-            factcheck_result = factcheck_text(event.message.text)
-            reply = generate_text_flex_message(factcheck_result)
+            factcheck_result, urls = factcheck_text(event.message.text)
+            reply = generate_text_flex_message(factcheck_result, urls)
             _reply_messages(line_bot_api, event.reply_token, [reply])
         except Exception:
             app.logger.exception("Failed to process text message %s", getattr(event.message, "id", ""))
