@@ -191,6 +191,9 @@ def generate_text_flex_message(data: dict, urls: list) -> FlexMessage:
     """Create a FlexMessage summarizing a text fact-check result."""
     probability = float(data["misinformation_probability"])
     verdict_text, verdict_color = _select_verdict(probability, _TEXT_VERDICTS)
+    print(urls)
+    print(link_preview(urls[0]) if urls else None)
+    print(link_preview(urls[0]).absolute_image if urls else None)
     return _build_flex_message(
         alt_text=f"ผลการตรวจสอบข้อความ: {verdict_text}",
         verdict_text=verdict_text,
