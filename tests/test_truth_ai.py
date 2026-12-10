@@ -519,6 +519,17 @@ class TestIndexApp(unittest.TestCase):
             self.assertEqual(res.status_code, 200)
             self.assertEqual(res.get_data(as_text=True), "OK")
 
+    def test_on_follow_sends_welcome_text_message(self):
+        event = types.SimpleNamespace(reply_token="follow-tok")
+        mock_api = MagicMock()
+        with patch.object(index, "MessagingApi", return_value=mock_api):
+            index.on_follow(event)
+
+        req = mock_api.reply_message_with_http_info.call_args.args[0]
+        self.assertEqual(req.reply_token, "follow-tok")
+        self.assertEqual(len(req.messages), 1)
+        self.assertEqual(req.messages[0].text, index.WELCOME_MESSAGE)
+
 
 class TestReachClient(unittest.TestCase):
     def test_fetch_url_context_disabled_or_non_http_returns_none(self):

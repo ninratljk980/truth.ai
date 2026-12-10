@@ -58,6 +58,15 @@ _TEXT_VERDICTS = (
     (0.0, "ข้อมูลนี้มีแนวโน้มน่าเชื่อถือ", "#2E7D32"),
 )
 
+WELCOME_MESSAGE = (
+    "สวัสดีครับ! ยินดีต้อนรับสู่ truth.ai\n"
+    "ผู้ช่วยตรวจสอบข่าวสาร ข้อความ และภาพ AI บน LINE\n\n"
+    "ส่งสิ่งที่ต้องการตรวจสอบเข้ามาได้เลยครับ:\n"
+    "• รูปภาพ: วิเคราะห์แนวโน้มว่าเป็นภาพที่สร้างจาก AI พร้อมคำชี้แจง\n"
+    "• ข้อความ ข่าว หรือลิงก์ (รวมถึง YouTube และบทความ): ตรวจสอบความน่าเชื่อถือและสรุปข้อเท็จจริง\n\n"
+    "เริ่มต้นด้วยการส่งภาพ ข้อความ หรือลิงก์ที่สงสัยมาได้เลย!"
+)
+
 
 def validate_config() -> None:
     """Validate that all required environment variables are configured."""
@@ -262,7 +271,8 @@ def on_follow(event):
                 line_bot_api,
                 event.reply_token,
                 [
-                    # ฝากทำข้อความให้หน่อย flex message เดี๋ยวส่งไป
+                    TextMessage(text=WELCOME_MESSAGE),
+                    # TODO: เพิ่ม FlexMessage ต่อจากข้อความนี้เมื่อส่งมา
                 ],
             )
         except Exception:

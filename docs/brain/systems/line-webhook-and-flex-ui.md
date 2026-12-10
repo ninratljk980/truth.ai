@@ -36,6 +36,7 @@ Implemented in `index.py`, this subsystem exposes the Flask HTTP webhook (`POST 
   - Uses shared `_build_flex_message` helper without a hero image for `misinformation_probability`, `short_description`, and `short_clarification`.
 - `handle_image_message(event)` (`ImageMessageContent`): Sends `ShowLoadingAnimationRequest` (when `user_id` is present), converts image to JPEG bytes in-memory, uploads to Cloudinary, calls `factcheck_image_bytes`, and replies with `FlexMessage` (or a Thai `TextMessage` fallback on error).
 - `handle_message(event)` (`TextMessageContent`): Sends `ShowLoadingAnimationRequest` (when `user_id` is present), calls `factcheck_text(event.message.text)`, and replies with `generate_text_flex_message` (or a Thai `TextMessage` fallback on error).
+- `on_follow(event)` (`FollowEvent`): Replies with a Thai `TextMessage(text=WELCOME_MESSAGE)` greeting introducing `truth.ai` image and text/link fact-checking when added as a friend (with a placeholder for an upcoming `FlexMessage`).
 - Runtime entrypoint: Configurable `HOST`/`PORT` env vars (`0.0.0.0:25990` default), served with `waitress.serve` when available.
 
 ### 3.2 Internal Data Flow
