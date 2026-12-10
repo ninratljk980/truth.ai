@@ -128,7 +128,7 @@ def _format_url_contexts(contexts: list[dict]) -> str:
     return "\n\nFetched link content:\n" + "\n".join(blocks)
 
 
-def factcheck_text(text: str) -> dict:
+def factcheck_text(text: str) -> tuple[dict, list[str] | None]:
     """Analyze Thai/multilingual text and linked YouTube/web content for misinformation."""
     if not text or not text.strip():
         raise ValueError("Input text must not be empty.")

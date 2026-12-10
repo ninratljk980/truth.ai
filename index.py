@@ -187,7 +187,18 @@ def generate_flex_message(data: dict, image_url: str) -> FlexMessage:
     )
 
 
-def generate_text_flex_message(data: dict, urls: list) -> FlexMessage:
+def _get_preview_image_url(urls: list[str] | None) -> str | None:
+    """Best-effort OpenGraph preview image lookup for the first URL."""
+    if not urls:
+        return None
+    try:
+        return link_preview(urls[0]).absolute_image or None
+    except Exception:
+        app.logger.warning("Failed to fetch link preview for %s", urls[0])
+        return None
+
+
+def generate_text_flex_message(data: dict, urls: list[str] | None = None) -> FlexMessage:
     """Create a FlexMessage summarizing a text fact-check result."""
     probability = float(data["misinformation_probability"])
     verdict_text, verdict_color = _select_verdict(probability, _TEXT_VERDICTS)
@@ -200,7 +211,7 @@ def generate_text_flex_message(data: dict, urls: list) -> FlexMessage:
         description_label="สรุปข้อความ",
         description=data["short_description"],
         clarification=data["short_clarification"],
-        image_url=link_preview(urls[0]).absolute_image if urls else None,
+        image_url=_get_preview_image_url(urls),
     )
 
 

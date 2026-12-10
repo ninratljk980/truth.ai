@@ -219,6 +219,14 @@ def _ensure_stub_dependencies():
             sys.modules["linebot.v3.messaging"] = msg
             sys.modules["linebot.v3.webhooks"] = wh
 
+    if "linkpreview" not in sys.modules:
+        try:
+            import linkpreview  # noqa: F401
+        except ImportError:
+            lp_mod = types.ModuleType("linkpreview")
+            lp_mod.link_preview = MagicMock(return_value=types.SimpleNamespace(absolute_image=None))
+            sys.modules["linkpreview"] = lp_mod
+
 
 _ensure_stub_dependencies()
 reach_client = importlib.import_module("reach_client")
@@ -252,9 +260,10 @@ class TestAiModule(unittest.TestCase):
                 "short_clarification": "ไม่มีหลักฐานทางวิทยาศาสตร์รองรับ",
             })
         )
-        result = ai_module.factcheck_text("ดื่มน้ำมะนาวรักษาทุกโรคได้")
+        result, urls = ai_module.factcheck_text("ดื่มน้ำมะนาวรักษาทุกโรคได้")
         self.assertEqual(result["misinformation_probability"], 0.85)
         self.assertIn("น้ำมะนาว", result["short_description"])
+        self.assertIsNone(urls)
         self.mock_client.chat.completions.create.assert_called_once()
 
     def test_factcheck_text_with_urls_strips_markdown_fences_and_clamps(self):
@@ -276,9 +285,10 @@ class TestAiModule(unittest.TestCase):
                 }
             ],
         ) as mock_fetch:
-            result = ai_module.factcheck_text("ตรวจสอบข่าว https://youtu.be/abc123 และ https://example.com/b")
+            result, returned_urls = ai_module.factcheck_text("ตรวจสอบข่าว https://youtu.be/abc123 และ https://example.com/b")
         mock_fetch.assert_called_once_with(["https://youtu.be/abc123", "https://example.com/b"])
         self.assertEqual(result["misinformation_probability"], 1.0)
+        self.assertEqual(returned_urls, ["https://youtu.be/abc123", "https://example.com/b"])
         sent_prompt = self.mock_client.chat.completions.create.call_args.kwargs["messages"][0]["content"]
         self.assertIn("https://youtu.be/abc123", sent_prompt)
         self.assertIn("https://example.com/b", sent_prompt)
@@ -294,8 +304,9 @@ class TestAiModule(unittest.TestCase):
             })
         )
         with patch.object(ai_module, "fetch_urls_context", return_value=[]):
-            result = ai_module.factcheck_text("เช็กข่าว https://example.com/offline")
+            result, urls = ai_module.factcheck_text("เช็กข่าว https://example.com/offline")
         self.assertEqual(result["misinformation_probability"], 0.3)
+        self.assertIsNone(urls)
         sent_prompt = self.mock_client.chat.completions.create.call_args.kwargs["messages"][0]["content"]
         self.assertNotIn("Fetched link content:", sent_prompt)
         self.assertIn("0.40 to 0.69", sent_prompt)
@@ -435,11 +446,14 @@ class TestIndexApp(unittest.TestCase):
         with patch.object(index, "MessagingApi", return_value=mock_api), patch.object(
             index,
             "factcheck_text",
-            return_value={
-                "misinformation_probability": 0.1,
-                "short_description": "สรุป",
-                "short_clarification": "ชี้แจง",
-            },
+            return_value=(
+                {
+                    "misinformation_probability": 0.1,
+                    "short_description": "สรุป",
+                    "short_clarification": "ชี้แจง",
+                },
+                None,
+            ),
         ) as mock_fc:
             index.handle_message(event)
 
